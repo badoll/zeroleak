@@ -1,0 +1,185 @@
+# ZeroLeak Chinese PII Detection Rules & False-Positive Guardrails
+
+thresholds:
+  default_score: 0.45
+  native_text_min_chars: 20
+  ocr_dpi: 200
+  lookback_chars: 12
+
+# Entities recognized by NER that should NEVER be redacted (preserve hospitals, insurers)
+excluded_entities:
+  - ORG
+
+# Look back up to `lookback_chars` on the same line before an entity;
+# if an exclusion keyword is present, mark enabled=false (keep in preview manifest).
+context_exclusions:
+  lookback_chars: 12
+  entity_types:
+    - PERSON
+    - LOC
+  keywords:
+    - 医师
+    - 医生
+    - 主检
+    - 总检
+    - 分检
+    - 审核
+    - 复核
+    - 检验者
+    - 检验员
+    - 报告人
+    - 检查者
+    - 操作员
+    - 操作者
+    - 操作人
+    - 录入员
+    - 记录人
+    - 记录员
+    - 记录者
+    - 签发
+    - 审签
+    - 审核人
+    - 主治
+    - 主任
+    - 采样人
+    - 核对
+    - 核保
+    - 经办人
+    - 业务员
+    - 技师
+    - 护士
+    - 报告医生
+    - 报告医师
+    - 申请医生
+    - 申请医师
+    - 送检医生
+    - 送检医师
+    - 开单医生
+    - 开单医师
+    - 执行医生
+    - 执行医师
+    - 主诊
+  trailing_keywords:
+    - 医师
+    - 医生
+    - 大夫
+    - 护士
+    - 技师
+    - 检验师
+    - 主任
+
+# Common medical/insurance terms that NER occasionally misclassifies as PERSON/LOC
+ignore_terms:
+  - 阴性
+  - 阳性
+  - 正常
+  - 未见异常
+  - 参考范围
+  - 体检报告
+  - 检验报告
+  - 主检结论
+  - 建议复查
+  - 电子保单
+  - 健康体检
+  - 个人健康
+  - 总检
+  - 主检
+  - 初检
+  - 复检
+  - 分检
+
+regex_rules:
+  - entity_type: CN_PHONE
+    description: Chinese mainland 11-digit mobile phone number
+    pattern: "(?<!\\d)(?:\\+?86[-\\s]?)?(1[3-9]\\d[-\\s]?\\d{4}[-\\s]?\\d{4})(?!\\d)"
+    capture_group: 1
+    score: 0.90
+
+  - entity_type: CN_POLICY_NO
+    description: Insurance policy / contract number following explicit label
+    pattern: "(?:保单号|保险单号|保单编号|合同号|电子保单号)[ \\t]*(?:[:：][ \\t]*(?:\\n[ \\t]*)?|[ \\t]+)([A-Za-z0-9\\-]{8,28})"
+    capture_group: 1
+    score: 0.92
+
+  - entity_type: CN_MEDICAL_CARD
+    description: Medical insurance / hospital card / exam number following explicit label
+    pattern: "(?:医保卡号|社保卡号|社会保障卡号|医保编号|诊疗卡号|就诊卡号|病历号|体检号|体检编号|诊疗号|就诊号|住院号|门诊号|检查号|申请单号)[ \\t]*(?:[:：][ \\t]*(?:\\n[ \\t]*)?|[ \\t]+)([A-Za-z0-9\\-]{6,24})"
+    capture_group: 1
+    score: 0.90
+
+  - entity_type: EMAIL
+    description: Email address
+    pattern: "(?<![A-Za-z0-9._%+-])([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,})(?![A-Za-z0-9._%+-])"
+    capture_group: 1
+    score: 0.90
+
+form_context_rules:
+  - entity_type: PERSON
+    description: Subject name following colon-delimited form label (patient, insured, policyholder, beneficiary)
+    pattern: "(?:(?<![\\u4e00-\\u9fff])姓名|患者姓名|受检人姓名|受检者姓名|体检人姓名|被保险人姓名|被保人姓名|投保人姓名|受益人姓名|客户姓名|参保人姓名|持卡人姓名|申请人姓名|本人姓名|受检者|受检人|体检人|患者|被保险人|被保人|投保人|受益人|持卡人|参保人)[ \\t]*[:：][ \\t]*(?:\\n[ \\t]*)?([\\u4e00-\\u9fff·]{2,6})"
+    capture_group: 1
+    score: 0.90
+    stop_suffixes:
+      - 性别
+      - 年龄
+      - 电话
+      - 手机
+      - 身份证
+      - 出生
+      - 民族
+      - 婚姻
+      - 单位
+      - 部门
+      - 科别
+      - 日期
+      - 编号
+
+  - entity_type: PERSON
+    description: Subject name following whitespace-separated unambiguous subject/insured label
+    pattern: "(?:(?<![\\u4e00-\\u9fff])姓名|患者姓名|受检人姓名|受检者姓名|体检人姓名|被保险人姓名|被保人姓名|投保人姓名|受益人姓名|客户姓名|参保人姓名|持卡人姓名|申请人姓名|本人姓名|受检者|受检人|体检人|被保险人|被保人)[ \\t]+([\\u4e00-\\u9fff·]{2,4})"
+    capture_group: 1
+    score: 0.88
+    stop_suffixes:
+      - 性别
+      - 年龄
+      - 电话
+      - 手机
+      - 身份证
+      - 出生
+      - 民族
+      - 婚姻
+      - 单位
+      - 部门
+      - 科别
+      - 日期
+      - 编号
+
+  - entity_type: LOC
+    description: Residential or contact address following colon-delimited form label
+    pattern: "(?:家庭住址|联系地址|通讯地址|现住址|户籍地址|居住地址|住址|地址)[ \\t]*[:：][ \\t]*(?:\\n[ \\t]*)?([^\\n\\r]{4,60})"
+    capture_group: 1
+    score: 0.85
+    stop_suffixes:
+      - 联系电话
+      - 手机
+      - 电话
+      - 邮编
+      - 邮箱
+      - 身份证
+      - 姓名
+      - 性别
+
+  - entity_type: LOC
+    description: Residential or contact address following whitespace-separated explicit address label
+    pattern: "(?:家庭住址|联系地址|通讯地址|现住址|户籍地址|居住地址)[ \\t]+([^\\n\\r]{4,60})"
+    capture_group: 1
+    score: 0.82
+    stop_suffixes:
+      - 联系电话
+      - 手机
+      - 电话
+      - 邮编
+      - 邮箱
+      - 身份证
+      - 姓名
+      - 性别

@@ -1,0 +1,19 @@
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+.DS_Store
+
+# Generated redaction artifacts & local fixtures
+out/
+tests/fixtures/sample_report.pdf
+tests/fixtures/sample_scan.png
+*.preview.pdf
+*.preview.png
+*.redacted.pdf
+*.redacted.png
+*.manifest.json
