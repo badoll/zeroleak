@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "zeroleak"
 version = "0.1.0"
-description = "Offline true PII redaction CLI and Agent Skill for Chinese PDFs and images."
+description = "Offline physical PII redaction CLI and Agent Skill for Chinese PDFs and images with pluggable scenario plugins and zero-leak verification."
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.11,<3.12"

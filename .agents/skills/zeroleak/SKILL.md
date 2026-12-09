@@ -1,6 +1,6 @@
 ---
 name: zeroleak
-description: Redacts personally identifiable information (Chinese ID cards, names, phone numbers, home addresses, policy numbers) from local PDF files and images such as medical reports and insurance policies using offline OCR and true PDF redaction. Use when the user asks to redact, mask, anonymize, or desensitize local documents before sharing. Do not use for plain text editing or source code secret scanning.
+description: Redacts personally identifiable information (Chinese ID cards, bank cards, USCC/tax IDs, names, phone numbers, addresses, policy/medical/contract/invoice/case numbers, WeChat/QQ/social URLs) from local PDF files and images (medical reports, insurance policies, contracts, financial statements/invoices, resumes, and custom scenario plugins) using offline OCR, auto scenario detection, and true physical PDF redaction. Use when the user asks to redact, mask, anonymize, or desensitize local documents before sharing. Do not use for plain text editing or source code secret scanning.
 ---
 
 # ZeroLeak Document Redactor

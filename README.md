@@ -1,26 +1,23 @@
 # ZeroLeak
 
-面向中文个人与办公文档（体检报告、商业保单、合同文书、财务发票、个人简历等原生 PDF、扫描件 PDF 与拍照图片）的**离线物理级真脱敏** CLI 工具与标准 Agent Skill。
+[![Python 3.11](https://img.shields.io/badge/python-3.11-blue.svg)](pyproject.toml)
+[![Offline](https://img.shields.io/badge/mode-100%25%20offline-green.svg)](#核心特性)
+[![Scenarios](https://img.shields.io/badge/scenarios-pluggable%20plugins-purple.svg)](docs/scenarios.md)
+[![License: MIT](https://img.shields.io/badge/license-MIT-yellow.svg)](LICENSE)
 
-与“仅在 PDF 上覆盖黑色矩形”的假脱敏不同，ZeroLeak 在原生文本层执行底层矢量对象擦除，在扫描件与图片上执行像素级涂黑并替换原页面图像流，并在脱敏完成后自动执行零泄漏校验（`leaked_terms == 0`），确保敏感文本无法被二次复制或通过 `get_text()` 提取。
+面向中文 PDF 与图片的**本地离线物理级真脱敏** CLI 工具与标准 Agent Skill — 支持自动场景识别、单文件插件扩展（体检/保单/合同/财务发票/简历）与脱敏后零泄漏复检。
+
+> [核心特性](#核心特性) · [快速安装](#环境要求与快速安装) · [使用指南](#使用指南) · [CLI 参数参考](#cli-命令与参数完整参考) · [场景插件扩展](#支持的实体类型与场景插件) · [隐私边界](#agent-隐私边界与防原文件泄漏) · [目录结构](#目录结构与开发测试)
 
 ---
 
 ## 核心特性
 
-- **物理级真脱敏**：
-  - **原生 PDF**：基于 PyMuPDF `rawdict` 字符级坐标精确定位，通过 `add_redact_annot()` + `apply_redactions()` 物理移除底层文本对象并执行 `garbage=4, deflate=True` 清理。
-  - **扫描件 PDF / 图片**：按 200 DPI 渲染后使用 PaddleOCR 识别行文本与多边形框，按东亚全角（`1.0`）/ 半角（`0.55`）宽度加权切分敏感子框，执行像素级纯黑覆盖并替换原扫描页面流。
-  - **自动零泄漏校验**：`apply` / `redact` 完成后自动重读输出文件，核验目标区域可提取文本为空且像素区域已纯黑覆盖。
-- **两阶段安全流（默认）**：
-  1. `scan`：先生成黄色高亮预览文件（`*.preview.pdf` / `*.preview.png`）与掩码清单（`*.manifest.json`），人工确认排除误伤后再执行擦除。
-  2. `apply`：按清单中的 `enabled` 开关执行物理擦除。同时提供 `redact` 一键直出模式供批量脚本使用。
-- **可扩展的场景插件架构（YAML / Python 单文件 / 第三方包）**：
-  - 通用基线（[configs/rules_zh.yaml](configs/rules_zh.yaml)）负责身份证（GB 11643-1999 校验码）、银行卡（Luhn 校验）、手机号、邮箱、通用姓名/住址识别与防误伤机制。
-  - 领域场景以插件化形式置于 [configs/scenarios/](configs/scenarios/)：内置 `medical`（体检/病历）、`insurance`（商业保单）、`contract`（法律合同）、`finance`（财务/发票/银行流水，含 GB 32100-2015 统一社会信用代码校验）、`resume`（个人简历），默认按 `auto` 自动识别并叠加对应场景。
-  - 开发者只需放入一个 `.yaml` 或 `.py` 文件（或通过 `zeroleak.scenarios` entry point 发布 pip 包）即可零代码侵入地扩展全新业务场景，并支持 `--scenario auto` 根据文档内容自动识别场景。
-- **纯本地离线运行**：基于 `uv` + Python 3.11 单栈管理，安装阶段预热模型权重，运行阶段无需连接外网或外部 API。
-- **Agent 友好**：全子命令支持 `--json` 机器可读输出且仅返回 `masked_text` 掩码（如 `林*秋`、`1101**********6419`），内置通用 `.agents/skills/zeroleak/` 标准 Agent Skill。
+- **物理级不可还原真脱敏**：原生 PDF 底层抹除字符绘制指令并清理未引用对象；扫描件与图片按像素级纯黑涂抹并替换原扫描页面流，而非仅仅盖一层黑色矩形。
+- **脱敏后自动零泄漏校验**：`apply` / `redact` 完成后自动重读输出文件，验证敏感剪裁区文本为空、涂黑像素生效且经二次 OCR 无哈希泄漏（`leaked_terms == 0`）。
+- **两阶段安全流（默认）**：先 `scan` 生成黄色高亮预览与掩码清单（仅含 `masked_text` 掩码，不落盘明文），确认无误后再 `apply` 擦除；同时提供 `redact` 一步直出模式。
+- **可插拔场景引擎 + 默认 `auto` 自动识别**：[通用基线](configs/rules_zh.yaml) 覆盖身份证（GB 11643-1999）、银行卡（Luhn）、手机号、邮箱与通用姓名/住址；内置 [5 个领域插件](configs/scenarios/)（`medical`、`insurance`、`contract`、`finance`、`resume`），新增场景只需放一个 `.yaml` 或 `.py` 文件。
+- **纯本地离线与 Agent 友好**：基于 `uv` + Python 3.11 单栈离线运行；全命令支持 `--json` 掩码输出，内置标准 `.agents/skills/zeroleak/` 与 `PreToolUse` 隐私拦截 Hook。
 
 ---
 
@@ -82,6 +79,28 @@ zeroleak scan invoice.pdf -s finance,contract --open-preview
 执行后会在输出目录（默认与原文件同目录）生成两个文件，并在终端面板（以及 JSON 中的 `scenarios` / `scenario_mode` / `auto_detected_scenarios`）明确告知本次自动判定的场景及命中关键词；如果觉得判定不合适，可按提示加 `-s <场景名>` 重跑：
 - `<文件名>.preview.pdf` / `.preview.png`：黄色半透明高亮标出待擦除区域与编号（`#1`），灰色标出自动跳过的项目（`#8(skip)`，如主检医师）。
 - `<文件名>.manifest.json`：仅保存 `masked_text` 掩码、坐标、`text_sha256`、`scenarios` 与 `enabled` 开关，不落盘完整明文。
+
+终端输出示例（仅展示脱敏掩码与自动场景判定）：
+
+```text
+╭────────────────────── ZeroLeak Scan Summary (v0.1.0) ───────────────────────╮
+│ #1  PERSON           林*秋               Page 1  native  YES                │
+│ #2  CN_ID_CARD       1101**********6419  Page 1  native  YES                │
+│ #4  CN_MEDICAL_CARD  YB2******876        Page 1  native  YES                │
+│ #6  PERSON           王*国               Page 1  native  NO   context_excl… │
+│ #9  CN_POLICY_NO     P20*********234     Page 2  ocr     YES                │
+╰─────────────────────────────────────────────────────────────────────────────╯
+╭───────────────────── Next Step: Review Preview & Apply ─────────────────────╮
+│ Scenarios:     base, medical, insurance (auto)                              │
+│ Auto-Detect:   medical (命中: 体检报告, 主检医师, 审核医生, 医保卡号, 医院); │
+│                insurance (命中: 保单号, 电子保单, 被保险人)                  │
+│ Tip:           如自动判定不合适，可用 -s <场景名> 重跑（zeroleak scenarios   │
+│                list 查看全部场景）                                           │
+│ Preview:       ./out/report.preview.pdf                                     │
+│ Manifest:      ./out/report.manifest.json                                   │
+│ Enabled:       8 / 11 (Skipped: 3)                                          │
+╰─────────────────────────────────────────────────────────────────────────────╯
+```
 
 #### 第 2 步：人工核对预览并微调（可选）
 
