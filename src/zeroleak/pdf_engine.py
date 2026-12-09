@@ -39,6 +39,10 @@ def is_native_page(page: fitz.Page, min_chars: int = 20) -> bool:
 def extract_native_page_text_and_bboxes(
     page: fitz.Page,
     extra_label_keywords: Iterable[str] = (),
+    *,
+    known_labels: Iterable[str] | None = None,
+    staff_role_patterns: Iterable[str] | None = None,
+    positive_subject_labels: Iterable[str] | None = None,
 ) -> tuple[str, list[tuple[float, float, float, float] | None]]:
     """Extract page text and a 1-to-1 aligned per-character bounding box list with 2D label merging."""
     raw = page.get_text("rawdict")
@@ -119,7 +123,13 @@ def extract_native_page_text_and_bboxes(
     for idx, rec in enumerate(records):
         if rec.consumed or not rec.text.strip():
             continue
-        if not is_label_fragment(rec.text, extra_kws):
+        if not is_label_fragment(
+            rec.text,
+            extra_kws,
+            known_labels=known_labels,
+            staff_role_patterns=staff_role_patterns,
+            positive_subject_labels=positive_subject_labels,
+        ):
             continue
         rx0, ry0, rx1, ry1 = rec.rect
         if rx1 <= rx0 and ry1 <= ry0:
@@ -132,7 +142,13 @@ def extract_native_page_text_and_bboxes(
         for j, cand in enumerate(records):
             if j == idx or cand.consumed or not cand.text.strip():
                 continue
-            if is_label_fragment(cand.text, extra_kws):
+            if is_label_fragment(
+                cand.text,
+                extra_kws,
+                known_labels=known_labels,
+                staff_role_patterns=staff_role_patterns,
+                positive_subject_labels=positive_subject_labels,
+            ):
                 continue
             cx0, cy0, cx1, cy1 = cand.rect
             if cx1 <= cx0 and cy1 <= cy0:

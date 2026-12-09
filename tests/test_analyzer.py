@@ -79,7 +79,7 @@ def test_mask_text_hides_raw_pii() -> None:
 
 
 def test_analyzer_rules_and_exclusions() -> None:
-    analyzer = ZhAnalyzer()
+    analyzer = ZhAnalyzer(scenarios="medical,insurance")
     valid_id = make_valid_id("11010519900307641")
     sample = (
         "北京协和医院 个人健康体检报告\n"
@@ -137,7 +137,7 @@ def test_false_positive_guardrails_and_exclusions() -> None:
     from zeroleak.analyzer import RawHit
     from zeroleak.pipeline import _is_propagatable_id
 
-    analyzer = ZhAnalyzer()
+    analyzer = ZhAnalyzer(scenarios="medical,insurance")
 
     # 1. Prose containing "患者" without colon must not match following words as PERSON
     prose_hits = analyzer.analyze_text("多数患者暂无明显\n不适，常在体检时发现。")

@@ -1,10 +1,11 @@
-"""Chinese PII detection engine built on Presidio + spaCy + YAML rules."""
+"""Chinese PII detection engine built on Presidio + spaCy + pluggable Scenario rules."""
 
 from __future__ import annotations
 
 import datetime
 import re
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Iterable
 
 from presidio_analyzer import (
@@ -19,7 +20,13 @@ from presidio_analyzer import (
 from presidio_analyzer.nlp_engine import NlpEngineProvider
 from presidio_analyzer.predefined_recognizers import SpacyRecognizer
 
-from zeroleak.config import RegexRuleConfig, ZeroLeakConfig, load_config, resolve_spacy_model
+from zeroleak.config import (
+    RegexRuleConfig,
+    SpacyGuardrails,
+    ZeroLeakConfig,
+    load_config,
+    resolve_spacy_model,
+)
 
 _ID_WEIGHTS = (7, 9, 10, 5, 8, 4, 2, 1, 6, 3, 7, 9, 10, 5, 8, 4, 2)
 _ID_CHECK_MAP = "10X98765432"
@@ -33,20 +40,41 @@ _VALID_PROVINCE_PREFIXES = {
     "71", "81", "82", "91",
 }
 
-_POSITIVE_SUBJECT_LABELS = (
+_DEFAULT_POSITIVE_SUBJECT_LABELS = (
     "姓名",
-    "受检者",
-    "受检人",
-    "体检人",
-    "患者姓名",
-    "患者",
-    "被保险人",
-    "被保人",
-    "投保人",
-    "受益人",
     "客户姓名",
+    "申请人姓名",
+    "本人姓名",
+    "持卡人姓名",
     "持卡人",
-    "参保人",
+    "本人",
+    "申请人",
+)
+_DEFAULT_KNOWN_FORM_LABELS = (
+    "姓名",
+    "客户姓名",
+    "申请人姓名",
+    "本人姓名",
+    "持卡人姓名",
+    "持卡人",
+    "手机号",
+    "联系电话",
+    "电话",
+    "身份证号",
+    "身份证",
+    "家庭住址",
+    "联系地址",
+    "通讯地址",
+    "现住址",
+    "户籍地址",
+    "居住地址",
+    "住址",
+    "地址",
+    "电子邮箱",
+    "邮箱",
+)
+_DEFAULT_STAFF_ROLE_PATTERNS = (
+    r"((?:[\u4e00-\u9fff]{1,3}(?:员|者)))(?:签名|签字|姓名)?[ \t:：;；]*$",
 )
 
 _PRIORITY_STRONG_RULES = {"ChineseIdCardRecognizer", "ChineseBankCardRecognizer"}
@@ -61,141 +89,145 @@ _LATIN_SPACE_NAME_RE = re.compile(
 _LATIN_COMMA_NAME_RE = re.compile(
     r"^[A-Z][A-Za-z'\-]{1,15}, ?[A-Z][A-Za-z'\-]{1,15}(?: [A-Z][A-Za-z'\-]{1,15})?$"
 )
-_LATIN_MEDICAL_PHRASES = {
-    "sinus rhythm",
-    "normal sinus rhythm",
-    "normal ecg",
-    "color doppler",
-    "left ventricle",
-    "right ventricle",
-    "heart rate",
-    "blood pressure",
-    "reference range",
-    "normal range",
-    "test result",
-}
-_MEDICAL_PERSON_REJECT_RE = re.compile(
-    r"(?:[癌瘤疝]$|囊肿|结节|增生|钙化|反流|狭窄|扩张|积液|息肉|糜烂|溃疡|"
-    r"硬化|梗死|血栓|衰竭|畸形|综合征|结石|肌瘤|贫血|水肿|充血|回声|阴性|阳性|病史)"
-)
-_CLINICAL_HISTORY_CONTEXT_RE = re.compile(
-    r"(?:家族史|既往史|过敏史|现病史|手术史|个人史|婚育史|月经史|外伤史|输血史|"
-    r"诊断意见|检查描述|健康指导|临床提示|异常提示)"
-)
-_KINSHIP_PREFIX_RE = re.compile(
-    r"(?:父亲|母亲|父母|哥哥|弟弟|姐姐|妹妹|祖父|祖母|外祖父|外祖母|家属|直系亲属)[ \t:：、，,]*$"
-)
-_POSITIVE_SUBJECT_EXTENDED = (*_POSITIVE_SUBJECT_LABELS, "本人", "申请人")
-_POSITIVE_PREFIX_END_RE = re.compile(
-    r"(?:(?<![\u4e00-\u9fff])姓名|患者姓名|受检人姓名|受检者姓名|体检人姓名|被保险人姓名|"
-    r"被保人姓名|投保人姓名|受益人姓名|客户姓名|参保人姓名|持卡人姓名|申请人姓名|本人姓名|"
-    r"(?:患者|受检者|受检人|体检人|被保险人|被保人|投保人|受益人|持卡人|参保人|本人|申请人)(?:签名|签字|姓名)?)"
-    r"[ \t:：;；]*$"
-)
-_POSITIVE_EXPLICIT_LABEL_RE = re.compile(
-    r"(?:(?<![\u4e00-\u9fff])姓名|患者姓名|受检者|受检人|体检人|被保险人|投保人)[ \t]*[:：]"
-)
-_STAFF_ROLE_SUFFIX_RE = re.compile(
-    r"((?:[\u4e00-\u9fff]{0,3}(?:医生|医师|大夫|护师|护士|技师|技士|药师|麻醉师|检验师)|[\u4e00-\u9fff]{1,3}(?:员|者)))"
-    r"(?:签名|签字|姓名)?[ \t:：;；]*$"
-)
 _PERSON_INVALID_CHARS_RE = re.compile(r"[0-9:：/()（）↑↓]")
-_LOC_ORG_SUFFIXES = (
-    "医院",
-    "诊所",
-    "卫生院",
-    "体检中心",
-    "健康管理中心",
-    "医学检验",
-    "保险",
-    "人寿",
-    "银行",
-    "有限公司",
-    "集团",
-    "公司",
-    "学院",
-    "大学",
-)
 _LOC_ADDR_INDICATORS_RE = re.compile(
     r"(?:省|市|区|县|镇|乡|村|路|街|道|巷|弄|胡同|号|栋|幢|单元|室|楼|院|社区|花园|小区|家园|广场|大厦|公寓|新村|工业园|科技园|城|园|苑|府|邸|里|庄|湾|居|阁|轩|座|期|家属|宿舍)"
 )
 _LOC_BUILDING_MARKERS_RE = re.compile(
     r"(?:号|栋|幢|单元|室|楼|院|社区|花园|小区|家园|村|弄|巷|胡同|公寓|家属|宿舍)"
 )
-_KNOWN_FORM_LABELS = (
-    *_POSITIVE_SUBJECT_LABELS,
-    "保单号",
-    "保单编号",
-    "合同号",
-    "体检号",
-    "体检编号",
-    "病历号",
-    "诊疗号",
-    "诊疗卡号",
-    "医保卡号",
-    "申请单号",
-    "手机号",
-    "联系电话",
-    "电话",
-    "身份证号",
-    "身份证",
-    "家庭住址",
-    "联系地址",
-    "通讯地址",
-    "住址",
-    "地址",
-    "电子邮箱",
-    "邮箱",
-)
+
+_STATIC_DEFAULT_CONFIG: ZeroLeakConfig | None = None
 
 
-def _match_morphological_staff_role(text: str) -> str | None:
+def _get_static_default_config() -> ZeroLeakConfig:
+    global _STATIC_DEFAULT_CONFIG
+    if _STATIC_DEFAULT_CONFIG is None:
+        _STATIC_DEFAULT_CONFIG = load_config(scenarios="all")
+    return _STATIC_DEFAULT_CONFIG
+
+
+def _build_positive_label_patterns(
+    labels: Iterable[str],
+) -> tuple[re.Pattern[str], re.Pattern[str], list[str]]:
+    """Build positive subject end/explicit regexes from configured labels."""
+    ordered = sorted({lbl for lbl in labels if lbl}, key=len, reverse=True)
+    if not ordered:
+        ordered = list(_DEFAULT_POSITIVE_SUBJECT_LABELS)
+
+    # Preserve lookbehind on bare "姓名" so staff suffixes like "医生姓名:" never act as positive subject
+    prefix_parts: list[str] = []
+    explicit_parts: list[str] = []
+    for lbl in ordered:
+        if lbl == "姓名":
+            prefix_parts.append(r"(?<![\u4e00-\u9fff])姓名")
+            explicit_parts.append(r"(?<![\u4e00-\u9fff])姓名")
+        else:
+            esc = re.escape(lbl)
+            prefix_parts.append(f"{esc}(?:签名|签字|姓名)?")
+            explicit_parts.append(esc)
+
+    prefix_end_re = re.compile(r"(?:" + "|".join(prefix_parts) + r")[ \t:：;；]*$")
+    explicit_re = re.compile(r"(?:" + "|".join(explicit_parts) + r")[ \t]*[:：]")
+    return prefix_end_re, explicit_re, ordered
+
+
+def _compile_staff_role_patterns(patterns: Iterable[str]) -> list[re.Pattern[str]]:
+    compiled: list[re.Pattern[str]] = []
+    for pat in patterns:
+        if pat:
+            compiled.append(re.compile(pat))
+    if not compiled:
+        compiled = [re.compile(p) for p in _DEFAULT_STAFF_ROLE_PATTERNS]
+    return compiled
+
+
+def _match_morphological_staff_role(
+    text: str,
+    *,
+    positive_prefix_end_re: re.Pattern[str],
+    positive_labels: Iterable[str],
+    staff_role_patterns: Iterable[re.Pattern[str]],
+) -> str | None:
     """Detect productive Chinese staff-role suffixes (e.g., 导检员, 药师) while protecting subjects."""
-    if not text or _POSITIVE_PREFIX_END_RE.search(text):
+    if not text or positive_prefix_end_re.search(text):
         return None
     cleaned = text.rstrip(" \t:：;；")
     if not cleaned:
         return None
     stem = re.sub(r"(?:签名|签字|姓名)$", "", cleaned)
-    for label in _POSITIVE_SUBJECT_EXTENDED:
+    pos_list = list(positive_labels)
+    for label in pos_list:
         if label == "姓名":
             continue
         if cleaned.endswith(label) or (stem and stem.endswith(label)):
             return None
-    m = _STAFF_ROLE_SUFFIX_RE.search(text)
-    if not m:
-        return None
-    role = m.group(1)
-    for label in _POSITIVE_SUBJECT_EXTENDED:
-        if role == label or role.endswith(label):
-            return None
-    return role
+
+    for pat in staff_role_patterns:
+        m = pat.search(text)
+        if not m:
+            continue
+        role = m.group(1) if m.lastindex and m.lastindex >= 1 else m.group(0)
+        for label in pos_list:
+            if role == label or role.endswith(label):
+                return None
+        return role
+    return None
 
 
-def _is_valid_latin_person_name(matched: str) -> bool:
+def _is_valid_latin_person_name(
+    matched: str,
+    rejected_phrases: set[str] | None = None,
+) -> bool:
     """Accept 2-4 word English/Pinyin full names (mixed or all-caps) and reject device/medical tokens."""
     if _LATIN_INVALID_CHARS_RE.search(matched):
         return False
     compact = re.sub(r"[ \t]+", " ", matched.strip())
-    if compact.lower() in _LATIN_MEDICAL_PHRASES:
+    if rejected_phrases and compact.lower() in rejected_phrases:
         return False
     return bool(_LATIN_SPACE_NAME_RE.match(compact) or _LATIN_COMMA_NAME_RE.match(compact))
 
 
-def is_label_fragment(text: str, extra_keywords: Iterable[str] = ()) -> bool:
+def is_label_fragment(
+    text: str,
+    extra_keywords: Iterable[str] = (),
+    *,
+    known_labels: Iterable[str] | None = None,
+    staff_role_patterns: Iterable[str] | None = None,
+    positive_subject_labels: Iterable[str] | None = None,
+) -> bool:
     """Return True if `text` looks like a standalone field label waiting for a right-side value."""
     stripped = text.strip()
     if not stripped or len(stripped) > 20:
         return False
     if stripped.endswith((":", "：", ";", "；")):
         return True
-    for label in _KNOWN_FORM_LABELS:
-        if stripped.endswith(label):
+
+    labels_to_check = known_labels if known_labels is not None else _DEFAULT_KNOWN_FORM_LABELS
+    for label in labels_to_check:
+        if label and stripped.endswith(label):
             return True
     for kw in extra_keywords:
         if kw and stripped.endswith(kw):
             return True
-    if _match_morphological_staff_role(stripped) is not None:
+
+    pos_re, _, pos_labels = _build_positive_label_patterns(
+        positive_subject_labels
+        if positive_subject_labels is not None
+        else _DEFAULT_POSITIVE_SUBJECT_LABELS
+    )
+    compiled_staff = _compile_staff_role_patterns(
+        staff_role_patterns if staff_role_patterns is not None else _DEFAULT_STAFF_ROLE_PATTERNS
+    )
+    if (
+        _match_morphological_staff_role(
+            stripped,
+            positive_prefix_end_re=pos_re,
+            positive_labels=pos_labels,
+            staff_role_patterns=compiled_staff,
+        )
+        is not None
+    ):
         return True
     return False
 
@@ -254,49 +286,80 @@ def is_valid_luhn(value: str) -> bool:
     return total % 10 == 0
 
 
-def mask_text(text: str, entity_type: str) -> str:
+def _mask_keep(cleaned: str, prefix_len: int, suffix_len: int) -> str:
+    min_keep = prefix_len + suffix_len
+    if len(cleaned) > min_keep:
+        return f"{cleaned[:prefix_len]}{'*' * (len(cleaned) - min_keep)}{cleaned[-suffix_len:]}"
+    if len(cleaned) > 2:
+        return f"{cleaned[0]}{'*' * (len(cleaned) - 2)}{cleaned[-1]}"
+    return "*" * len(cleaned)
+
+
+def mask_text(text: str, entity_type: str, mask_style: str | None = None) -> str:
     """Return a masked representation safe for manifests and Agent logs."""
     cleaned = text.strip()
     if not cleaned:
         return "***"
 
-    if entity_type == "CN_ID_CARD":
+    style = (mask_style or "default").strip().lower()
+    if style == "default":
+        if entity_type == "CN_ID_CARD":
+            style = "id_card"
+        elif entity_type == "CN_PHONE":
+            style = "phone"
+        elif entity_type in {"CN_BANK_CARD", "CN_POLICY_NO", "CN_MEDICAL_CARD"}:
+            style = "keep_3_3"
+        elif entity_type == "EMAIL":
+            style = "email"
+        elif entity_type == "PERSON":
+            style = "person"
+        elif entity_type == "LOC":
+            style = "loc"
+        else:
+            style = "keep_1_1"
+
+    if style == "id_card":
         compact = re.sub(r"\s+", "", cleaned)
         if len(compact) >= 8:
             return f"{compact[:4]}{'*' * (len(compact) - 8)}{compact[-4:]}"
         return "*" * len(compact)
 
-    if entity_type == "CN_PHONE":
+    if style == "phone":
         digits = re.sub(r"\D", "", cleaned)
         if len(digits) >= 7:
             return f"{digits[:3]}{'*' * (len(digits) - 7)}{digits[-4:]}"
         return "*" * len(cleaned)
 
-    if entity_type in {"CN_BANK_CARD", "CN_POLICY_NO", "CN_MEDICAL_CARD"}:
-        if len(cleaned) > 6:
-            return f"{cleaned[:3]}{'*' * (len(cleaned) - 6)}{cleaned[-3:]}"
-        if len(cleaned) > 2:
-            return f"{cleaned[0]}{'*' * (len(cleaned) - 2)}{cleaned[-1]}"
-        return "*" * len(cleaned)
+    if style == "keep_4_4":
+        return _mask_keep(cleaned, 4, 4)
 
-    if entity_type == "EMAIL":
+    if style == "keep_3_3":
+        return _mask_keep(cleaned, 3, 3)
+
+    if style == "keep_2_2":
+        return _mask_keep(cleaned, 2, 2)
+
+    if style == "email":
         if "@" in cleaned:
             local, domain = cleaned.split("@", 1)
             prefix = local[:1] if local else "*"
             return f"{prefix}***@{domain}"
         return "***"
 
-    if entity_type == "PERSON":
+    if style == "person":
         if len(cleaned) <= 1:
             return "*"
         if len(cleaned) == 2:
             return f"{cleaned[0]}*"
         return f"{cleaned[0]}{'*' * (len(cleaned) - 2)}{cleaned[-1]}"
 
-    if entity_type == "LOC":
+    if style == "loc":
         if len(cleaned) <= 3:
             return f"{cleaned[0]}**"
         return f"{cleaned[:3]}***"
+
+    if style == "all_stars":
+        return "*" * len(cleaned)
 
     if len(cleaned) <= 2:
         return "*" * len(cleaned)
@@ -417,7 +480,6 @@ class GroupPatternRecognizer(EntityRecognizer):
         snippet = text[start:end]
         earliest = len(snippet)
         for suffix in stop_suffixes:
-            # Look for suffix optionally preceded by whitespace/punctuation or immediately appended
             idx = snippet.find(suffix)
             if idx > 0 and idx < earliest:
                 earliest = idx
@@ -426,19 +488,56 @@ class GroupPatternRecognizer(EntityRecognizer):
 
 
 class ZhAnalyzer:
-    """High-precision Chinese PII analyzer combining Presidio, spaCy NER, and YAML rules."""
+    """High-precision Chinese PII analyzer combining Presidio, spaCy NER, and Scenario plugins."""
 
     def __init__(
         self,
         config: ZeroLeakConfig | None = None,
-        config_path: str | None = None,
+        config_path: str | Path | None = None,
         spacy_model: str | None = None,
+        scenarios: str | Iterable[str] | None = None,
+        scenarios_dirs: Iterable[str | Path] | None = None,
     ) -> None:
-        self.config = config or load_config(config_path=config_path, spacy_model=spacy_model)
+        self.config = config or load_config(
+            config_path=config_path,
+            spacy_model=spacy_model,
+            scenarios=scenarios,
+            scenarios_dirs=scenarios_dirs,
+        )
         self.spacy_model_name = resolve_spacy_model(spacy_model or self.config.spacy_model)
+        self._positive_prefix_end_re, self._positive_explicit_label_re, self._positive_labels = (
+            _build_positive_label_patterns(self.config.positive_subject_labels)
+        )
+        self._staff_role_res = _compile_staff_role_patterns(self.config.staff_role_patterns)
+        self._person_reject_res = [
+            re.compile(p) for p in self.config.spacy_guardrails.person_reject_patterns
+        ]
+        self._person_reject_ctx_res = [
+            re.compile(p) for p in self.config.spacy_guardrails.person_reject_context_patterns
+        ]
+        self._strong_recognizers: set[str] = set(_PRIORITY_STRONG_RULES)
         self.engine = self._build_engine(self.spacy_model_name)
 
     def _build_engine(self, model_name: str) -> AnalyzerEngine:
+        include_org = "ORG" not in self.config.excluded_entities
+        labels_to_ignore = [
+            "CARDINAL",
+            "DATE",
+            "EVENT",
+            "LAW",
+            "LANGUAGE",
+            "MONEY",
+            "NORP",
+            "ORDINAL",
+            "PERCENT",
+            "PRODUCT",
+            "QUANTITY",
+            "TIME",
+            "WORK_OF_ART",
+        ]
+        if not include_org:
+            labels_to_ignore.append("ORG")
+
         nlp_config = {
             "nlp_engine_name": "spacy",
             "models": [{"lang_code": "zh", "model_name": model_name}],
@@ -451,22 +550,7 @@ class ZhAnalyzer:
                     "FAC": "LOC",
                     "ORG": "ORG",
                 },
-                "labels_to_ignore": [
-                    "CARDINAL",
-                    "DATE",
-                    "EVENT",
-                    "LAW",
-                    "LANGUAGE",
-                    "MONEY",
-                    "NORP",
-                    "ORDINAL",
-                    "ORG",
-                    "PERCENT",
-                    "PRODUCT",
-                    "QUANTITY",
-                    "TIME",
-                    "WORK_OF_ART",
-                ],
+                "labels_to_ignore": labels_to_ignore,
                 "low_score_entity_names": [],
                 "low_confidence_score_multiplier": 0.4,
                 "default_score": 0.6,
@@ -475,9 +559,10 @@ class ZhAnalyzer:
         nlp_engine = NlpEngineProvider(nlp_configuration=nlp_config).create_engine()
 
         registry = RecognizerRegistry(supported_languages=["zh"])
+        spacy_entities = ["PERSON", "LOC", "ORG"] if include_org else ["PERSON", "LOC"]
         spacy_recognizer = SpacyRecognizer(
             supported_language="zh",
-            supported_entities=["PERSON", "LOC"],
+            supported_entities=spacy_entities,
         )
         registry.add_recognizer(spacy_recognizer)
         registry.add_recognizer(ChineseIdCardRecognizer())
@@ -485,6 +570,11 @@ class ZhAnalyzer:
         registry.add_recognizer(
             GroupPatternRecognizer([*self.config.regex_rules, *self.config.form_context_rules])
         )
+
+        for plugin in self.config.scenario_plugins:
+            for recognizer in plugin.get_recognizers():
+                self._strong_recognizers.add(recognizer.name)
+                registry.add_recognizer(recognizer)
 
         return AnalyzerEngine(
             nlp_engine=nlp_engine,
@@ -496,19 +586,34 @@ class ZhAnalyzer:
     def supported_entities(self) -> list[str]:
         return sorted(self.engine.get_supported_entities(language="zh"))
 
+    def mask_text(self, text: str, entity_type: str) -> str:
+        """Mask text using active scenario plugin hooks or configured EntitySpec style."""
+        for plugin in self.config.scenario_plugins:
+            custom = plugin.mask_value(text, entity_type)
+            if custom is not None:
+                return custom
+        spec = self.config.entity_specs.get(entity_type)
+        style = spec.mask_style if spec else None
+        return mask_text(text, entity_type, mask_style=style)
+
+    def is_label_fragment(self, text: str) -> bool:
+        """Instance-aware form label fragment check using active scenario labels."""
+        return is_label_fragment(
+            text,
+            extra_keywords=self.config.context_exclusion_keywords,
+            known_labels=self.config.known_form_labels,
+            staff_role_patterns=self.config.staff_role_patterns,
+            positive_subject_labels=self.config.positive_subject_labels,
+        )
+
     def analyze_text(self, text: str, entities: list[str] | None = None) -> list[RawHit]:
         if not text or not text.strip():
             return []
 
         target_entities = entities or [
-            "CN_ID_CARD",
-            "CN_PHONE",
-            "CN_BANK_CARD",
-            "CN_POLICY_NO",
-            "CN_MEDICAL_CARD",
-            "EMAIL",
-            "PERSON",
-            "LOC",
+            etype
+            for etype in self.supported_entities()
+            if etype not in self.config.excluded_entities
         ]
 
         results = self.engine.analyze(
@@ -518,7 +623,7 @@ class ZhAnalyzer:
             score_threshold=self.config.default_score,
         )
 
-        # Separate SpacyRecognizer 1-char CJK PERSON hits so adjacent split names (e.g. 2-char split) can merge
+        # Separate SpacyRecognizer 1-char CJK PERSON hits so adjacent split names can merge
         spacy_single_person: list[tuple[int, int, float, str]] = []
         other_items: list[tuple[int, int, str, float, str]] = []
 
@@ -562,33 +667,48 @@ class ZhAnalyzer:
                 continue
 
             if entity_type == "PERSON":
-                if is_label_fragment(matched_clean, self.config.context_exclusion_keywords):
+                if self.is_label_fragment(matched_clean):
                     continue
                 if any(kw in matched_clean for kw in self.config.context_exclusion_keywords):
                     continue
 
             if source == "SpacyRecognizer":
-                if not self._is_valid_spacy_hit(text, start, end, entity_type):
+                if not self._is_valid_spacy_hit(
+                    text,
+                    start,
+                    end,
+                    entity_type,
+                    guardrails=self.config.spacy_guardrails,
+                    positive_explicit_re=self._positive_explicit_label_re,
+                    person_reject_res=self._person_reject_res,
+                    person_reject_ctx_res=self._person_reject_ctx_res,
+                ):
                     continue
             elif entity_type == "PERSON" and len(matched_clean) < 2:
                 continue
 
-            candidates.append(
-                RawHit(
-                    start=start,
-                    end=end,
-                    text=matched_clean,
-                    entity_type=entity_type,
-                    score=round(score, 4),
-                    enabled=True,
-                    skip_reason=None,
-                    source=source,
-                )
+            hit = RawHit(
+                start=start,
+                end=end,
+                text=matched_clean,
+                entity_type=entity_type,
+                score=round(score, 4),
+                enabled=True,
+                skip_reason=None,
+                source=source,
             )
+            if not all(plugin.filter_hit(text, hit) for plugin in self.config.scenario_plugins):
+                continue
+            candidates.append(hit)
 
         resolved = self._resolve_overlaps(candidates)
         for hit in resolved:
             skip_reason = self._check_context_exclusion(text, hit)
+            if not skip_reason:
+                for plugin in self.config.scenario_plugins:
+                    skip_reason = plugin.check_exclusion(text, hit)
+                    if skip_reason:
+                        break
             if skip_reason:
                 hit.enabled = False
                 hit.skip_reason = skip_reason
@@ -609,12 +729,39 @@ class ZhAnalyzer:
                 merged[-1] = (p_start, end, min(p_score, score), p_source)
             else:
                 merged.append((start, end, score, source))
-        # Discard any remaining unmerged 1-char hits
         return [item for item in merged if (item[1] - item[0]) >= 2]
 
     @staticmethod
-    def _is_valid_spacy_hit(text: str, start: int, end: int, entity_type: str) -> bool:
+    def _is_valid_spacy_hit(
+        text: str,
+        start: int,
+        end: int,
+        entity_type: str,
+        *,
+        guardrails: SpacyGuardrails | None = None,
+        positive_explicit_re: re.Pattern[str] | None = None,
+        person_reject_res: list[re.Pattern[str]] | None = None,
+        person_reject_ctx_res: list[re.Pattern[str]] | None = None,
+    ) -> bool:
         """Apply precision guardrails on SpacyRecognizer PERSON and LOC hits."""
+        if guardrails is None:
+            default_cfg = _get_static_default_config()
+            guardrails = default_cfg.spacy_guardrails
+            if positive_explicit_re is None:
+                _, positive_explicit_re, _ = _build_positive_label_patterns(
+                    default_cfg.positive_subject_labels
+                )
+        if person_reject_res is None:
+            person_reject_res = [re.compile(p) for p in guardrails.person_reject_patterns]
+        if person_reject_ctx_res is None:
+            person_reject_ctx_res = [
+                re.compile(p) for p in guardrails.person_reject_context_patterns
+            ]
+        if positive_explicit_re is None:
+            _, positive_explicit_re, _ = _build_positive_label_patterns(
+                _DEFAULT_POSITIVE_SUBJECT_LABELS
+            )
+
         matched = text[start:end]
         if entity_type == "PERSON":
             if len(matched) < 2:
@@ -622,22 +769,26 @@ class ZhAnalyzer:
             if _PERSON_INVALID_CHARS_RE.search(matched):
                 return False
             if not _CJK_CHAR_RE.search(matched):
-                return _is_valid_latin_person_name(matched)
-            if _MEDICAL_PERSON_REJECT_RE.search(matched):
+                return _is_valid_latin_person_name(
+                    matched, rejected_phrases=guardrails.person_reject_latin_phrases
+                )
+            if any(pat.search(matched) for pat in person_reject_res):
                 return False
-            line_start = text.rfind("\n", 0, start) + 1
-            line_prefix = text[line_start:start]
-            hist_matches = list(_CLINICAL_HISTORY_CONTEXT_RE.finditer(line_prefix))
-            kin_matches = list(_KINSHIP_PREFIX_RE.finditer(line_prefix))
-            last_clin_end = max(
-                [m.end() for m in hist_matches] + [m.end() for m in kin_matches],
-                default=-1,
-            )
-            if last_clin_end >= 0:
-                pos_matches = list(_POSITIVE_EXPLICIT_LABEL_RE.finditer(line_prefix))
-                last_pos_end = max((m.end() for m in pos_matches), default=-1)
-                if last_pos_end < last_clin_end:
-                    return False
+
+            if person_reject_ctx_res:
+                line_start = text.rfind("\n", 0, start) + 1
+                line_prefix = text[line_start:start]
+                ctx_ends = [
+                    m.end()
+                    for pat in person_reject_ctx_res
+                    for m in pat.finditer(line_prefix)
+                ]
+                last_ctx_end = max(ctx_ends, default=-1)
+                if last_ctx_end >= 0:
+                    pos_matches = list(positive_explicit_re.finditer(line_prefix))
+                    last_pos_end = max((m.end() for m in pos_matches), default=-1)
+                    if last_pos_end < last_ctx_end:
+                        return False
             return True
 
         if entity_type == "LOC":
@@ -648,7 +799,7 @@ class ZhAnalyzer:
                 line_end = len(text)
             lookahead = text[start : min(line_end, end + 12)]
             if (
-                any(suffix in lookahead for suffix in _LOC_ORG_SUFFIXES)
+                any(suffix in lookahead for suffix in guardrails.loc_org_suffixes)
                 and not _LOC_BUILDING_MARKERS_RE.search(matched)
             ):
                 return False
@@ -658,9 +809,8 @@ class ZhAnalyzer:
 
         return True
 
-    @staticmethod
-    def _source_priority(source: str) -> int:
-        if source in _PRIORITY_STRONG_RULES:
+    def _source_priority(self, source: str) -> int:
+        if source in self._strong_recognizers:
             return 3
         if source in _PRIORITY_REGEX_RULES:
             return 2
@@ -693,7 +843,7 @@ class ZhAnalyzer:
         if not prefix:
             return None
 
-        if _POSITIVE_PREFIX_END_RE.search(prefix):
+        if self._positive_prefix_end_re.search(prefix):
             return None
 
         best_excl_pos = -1
@@ -705,14 +855,16 @@ class ZhAnalyzer:
                 best_excl_kw = kw
 
         if best_excl_kw is None:
-            role = _match_morphological_staff_role(prefix)
+            role = _match_morphological_staff_role(
+                prefix,
+                positive_prefix_end_re=self._positive_prefix_end_re,
+                positive_labels=self._positive_labels,
+                staff_role_patterns=self._staff_role_res,
+            )
             return f"context_excluded:{role}" if role is not None else None
 
-        # If a positive subject label appears closer to the entity than the exclusion keyword,
-        # keep the entity enabled (e.g., "主检医师：王建国 患者：林知秋").
-        # Do not let "姓名" override if immediately attached to the exclusion keyword (e.g. "医生姓名:").
         best_pos_label = -1
-        for label in _POSITIVE_SUBJECT_LABELS:
+        for label in self._positive_labels:
             pos = prefix.rfind(label)
             if label == "姓名" and pos == best_excl_pos + len(best_excl_kw):
                 continue
@@ -726,13 +878,13 @@ class ZhAnalyzer:
 
     def check_label_only_exclusion(self, label_text: str) -> str | None:
         """Check whether a standalone left-side label ends with an exclusion keyword or staff role."""
-        if _POSITIVE_PREFIX_END_RE.search(label_text):
+        if self._positive_prefix_end_re.search(label_text):
             return None
         cleaned = label_text.rstrip(" \t:：;；")
         if not cleaned:
             return None
         stem = re.sub(r"(?:签名|签字|姓名)$", "", cleaned)
-        for label in _POSITIVE_SUBJECT_EXTENDED:
+        for label in self._positive_labels:
             if cleaned.endswith(label) or (stem and stem.endswith(label)):
                 if label == "姓名":
                     matched_staff_kw = next(
@@ -754,7 +906,12 @@ class ZhAnalyzer:
         if matched_kw is not None:
             return f"context_excluded:{matched_kw}"
 
-        role = _match_morphological_staff_role(label_text)
+        role = _match_morphological_staff_role(
+            label_text,
+            positive_prefix_end_re=self._positive_prefix_end_re,
+            positive_labels=self._positive_labels,
+            staff_role_patterns=self._staff_role_res,
+        )
         return f"context_excluded:{role}" if role is not None else None
 
     def _check_context_exclusion(self, text: str, hit: RawHit) -> str | None:

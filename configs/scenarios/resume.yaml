@@ -1,0 +1,147 @@
+name: resume
+display_name: 个人简历与求职档案
+description: 个人简历、求职登记表脱敏规则（识别微信号/QQ号/个人主页URL/候选人姓名/现居地，排除面试官/内推人/导师与高校名称）。
+version: "1.0"
+default_enabled: false
+
+auto_detect_min_hits: 2
+auto_detect_keywords:
+  - 个人简历
+  - 求职意向
+  - 教育背景
+  - 工作经历
+  - 项目经历
+  - 期望薪资
+  - 毕业院校
+  - 应聘职位
+  - 候选人
+  - 专业技能
+  - 自我评价
+  - 微信号
+
+entities:
+  WECHAT_ID:
+    description: 微信号
+    mask_style: keep_2_2
+    propagate: true
+  QQ_NUMBER:
+    description: QQ号
+    mask_style: keep_2_2
+    propagate: true
+  SOCIAL_URL:
+    description: GitHub/GitLab/Gitee/LinkedIn 等个人主页链接
+    mask_style: keep_4_4
+    propagate: false
+
+positive_subject_labels:
+  - 候选人姓名
+  - 应聘人姓名
+  - 求职者姓名
+  - 候选人
+  - 应聘人
+  - 求职者
+
+known_form_labels:
+  - 候选人姓名
+  - 应聘人姓名
+  - 求职者姓名
+  - 候选人
+  - 应聘人
+  - 求职者
+  - 微信号
+  - 微信
+  - QQ号
+  - QQ
+  - 个人主页
+  - 现居地
+  - 现居住地
+  - 籍贯
+  - 户口所在地
+
+context_exclusions:
+  entity_types:
+    - PERSON
+    - LOC
+  keywords:
+    - 面试官
+    - 招聘负责人
+    - 内推人
+    - 推荐人
+    - 导师
+    - 指导老师
+    - HR
+    - 招聘专员
+  trailing_keywords:
+    - 老师
+    - 教授
+    - 导师
+    - 经理
+    - 总监
+
+ignore_terms:
+  - 个人简历
+  - 求职意向
+  - 教育背景
+  - 工作经历
+  - 项目经历
+  - 专业技能
+  - 自我评价
+  - 荣誉奖项
+  - 熟练掌握
+  - 本科
+  - 硕士
+  - 博士
+  - 在职
+  - 离职
+  - 全栈
+  - 后端
+  - 前端
+
+regex_rules:
+  - entity_type: WECHAT_ID
+    description: WeChat ID following explicit label
+    pattern: "(?:微信号|微信|WeChat)[ \\t]*[:：][ \\t]*([A-Za-z][A-Za-z0-9_\\-]{5,19})"
+    capture_group: 1
+    score: 0.90
+
+  - entity_type: QQ_NUMBER
+    description: QQ number following explicit label
+    pattern: "(?:QQ号|QQ)[ \\t]*[:：][ \\t]*([1-9]\\d{4,11})(?!\\d)"
+    capture_group: 1
+    score: 0.90
+
+  - entity_type: SOCIAL_URL
+    description: Personal developer or social profile URL (GitHub/GitLab/Gitee/LinkedIn)
+    pattern: "(?:https?://)?(?:www\\.)?(?:github\\.com|gitee\\.com|gitlab\\.com|linkedin\\.com/in)/[A-Za-z0-9_.\\-]+(?:/[A-Za-z0-9_.\\-]+)?"
+    capture_group: 0
+    score: 0.88
+
+form_context_rules:
+  - entity_type: PERSON
+    description: Candidate name following colon-delimited resume label
+    pattern: "(?:候选人姓名|应聘人姓名|求职者姓名|候选人|应聘人|求职者)[ \\t]*[:：][ \\t]*(?:\\n[ \\t]*)?([\\u4e00-\\u9fff·]{2,6})"
+    capture_group: 1
+    score: 0.90
+    stop_suffixes:
+      - 性别
+      - 年龄
+      - 电话
+      - 手机
+      - 邮箱
+      - 学历
+      - 期望
+      - 职位
+
+  - entity_type: LOC
+    description: Current residence or birthplace in resume
+    pattern: "(?:现居地|现居住地|籍贯|户口所在地)[ \\t]*[:：][ \\t]*(?:\\n[ \\t]*)?([^\\n\\r]{2,50})"
+    capture_group: 1
+    score: 0.85
+    stop_suffixes:
+      - 电话
+      - 手机
+      - 邮箱
+      - 微信
+      - QQ
+      - 期望
+      - 学历

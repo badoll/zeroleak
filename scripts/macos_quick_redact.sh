@@ -3,7 +3,7 @@ set -euo pipefail
 
 # Local Zero-LLM-Touch redaction script for terminal or macOS Finder/Automator Quick Action.
 # Usage:
-#   ./scripts/macos_quick_redact.sh [--direct] <file1> [file2 ...]
+#   ./scripts/macos_quick_redact.sh [--direct] [-s|--scenario <names>] <file1> [file2 ...]
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd -P)"
@@ -20,21 +20,45 @@ else
 fi
 
 DIRECT_MODE=false
+SCENARIO=""
 FILES=()
-for arg in "$@"; do
-  case "$arg" in
-    --direct) DIRECT_MODE=true ;;
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --direct)
+      DIRECT_MODE=true
+      shift
+      ;;
+    -s|--scenario)
+      if [[ $# -lt 2 ]]; then
+        echo "Error: $1 requires a scenario value." >&2
+        exit 1
+      fi
+      SCENARIO="$2"
+      shift 2
+      ;;
+    --scenario=*)
+      SCENARIO="${1#*=}"
+      shift
+      ;;
     -h|--help)
-      echo "Usage: $0 [--direct] <file1> [file2 ...]"
+      echo "Usage: $0 [--direct] [-s|--scenario <names>] <file1> [file2 ...]"
       exit 0
       ;;
-    *) FILES+=("$arg") ;;
+    *)
+      FILES+=("$1")
+      shift
+      ;;
   esac
 done
 
 if [ ${#FILES[@]} -eq 0 ]; then
-  echo "Usage: $0 [--direct] <file1> [file2 ...]" >&2
+  echo "Usage: $0 [--direct] [-s|--scenario <names>] <file1> [file2 ...]" >&2
   exit 1
+fi
+
+SCENARIO_ARGS=()
+if [ -n "$SCENARIO" ]; then
+  SCENARIO_ARGS=(--scenario "$SCENARIO")
 fi
 
 confirm_apply() {
@@ -72,17 +96,17 @@ for target in "${FILES[@]}"; do
   fi
 
   if [ "$DIRECT_MODE" = true ]; then
-    APPLY_JSON="$("$ZEROLEAK_BIN" redact "$target" --json 2>/dev/null)"
+    APPLY_JSON="$("$ZEROLEAK_BIN" redact "$target" "${SCENARIO_ARGS[@]}" --json 2>/dev/null)"
     OUT_PATH="$("$PYTHON_BIN" -c 'import json,sys; d=json.loads(sys.stdin.read()); print(d["output_path"])' <<<"$APPLY_JSON")"
-    VERIFIED="$("$PYTHON_BIN" -c 'import json,sys; d=json.loads(sys.stdin.read()); v=d["verification"]; print(f"passed={v[\"passed\"]} leaked={v[\"leaked_terms\"]}")' <<<"$APPLY_JSON")"
+    VERIFIED="$("$PYTHON_BIN" -c 'import json,sys; d=json.loads(sys.stdin.read()); v=d["verification"]; s=",".join(d.get("scenarios") or ["base"]); m=d.get("scenario_mode","auto"); print(f"scenarios={s}({m}) passed={v[\"passed\"]} leaked={v[\"leaked_terms\"]}")' <<<"$APPLY_JSON")"
     echo "Redacted: $OUT_PATH ($VERIFIED)"
     reveal_output "$OUT_PATH"
     continue
   fi
 
-  SCAN_JSON="$("$ZEROLEAK_BIN" scan "$target" --open-preview --json 2>/dev/null)"
+  SCAN_JSON="$("$ZEROLEAK_BIN" scan "$target" "${SCENARIO_ARGS[@]}" --open-preview --json 2>/dev/null)"
   MANIFEST_PATH="$("$PYTHON_BIN" -c 'import json,sys; d=json.loads(sys.stdin.read()); print(d["manifest_path"])' <<<"$SCAN_JSON")"
-  SUMMARY="$("$PYTHON_BIN" -c 'import json,sys; d=json.loads(sys.stdin.read()); print(f"文件: {d[\"input_path\"]}\n识别命中: {d[\"enabled_hits\"]} 项启用 / {d[\"skipped_hits\"]} 项跳过\n预览: {d[\"preview_path\"]}")' <<<"$SCAN_JSON")"
+  SUMMARY="$("$PYTHON_BIN" -c 'import json,sys; d=json.loads(sys.stdin.read()); s=",".join(d.get("scenarios") or ["base"]); m=d.get("scenario_mode","auto"); ad=d.get("auto_detected_scenarios") or {}; note=(f" (自动判定: {\", \".join(ad.keys())})" if m=="auto" and ad else (" (未匹配行业词，仅通用基线)" if m=="auto" else "")); print(f"文件: {d[\"input_path\"]}\n场景: {s} [{m}]{note}\n识别命中: {d[\"enabled_hits\"]} 项启用 / {d[\"skipped_hits\"]} 项跳过\n预览: {d[\"preview_path\"]}")' <<<"$SCAN_JSON")"
 
   if confirm_apply "$SUMMARY" "$MANIFEST_PATH"; then
     APPLY_JSON="$("$ZEROLEAK_BIN" apply "$target" -m "$MANIFEST_PATH" --json 2>/dev/null)"

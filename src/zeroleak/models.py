@@ -36,6 +36,9 @@ class RedactManifest(BaseModel):
     preview_path: str
     page_count: int = Field(..., ge=1)
     ocr_dpi: int = 200
+    scenarios: list[str] = Field(default_factory=list)
+    scenario_mode: str = "auto"
+    auto_detected_scenarios: dict[str, list[str]] = Field(default_factory=dict)
     hits: list[EntityHit] = Field(default_factory=list)
 
 
@@ -61,6 +64,9 @@ class ScanResult(BaseModel):
     total_hits: int
     enabled_hits: int
     skipped_hits: int
+    scenarios: list[str] = Field(default_factory=list)
+    scenario_mode: str = "auto"
+    auto_detected_scenarios: dict[str, list[str]] = Field(default_factory=dict)
     counts_by_type: dict[str, int] = Field(default_factory=dict)
     hits: list[EntityHit] = Field(default_factory=list)
 
@@ -74,6 +80,9 @@ class ApplyResult(BaseModel):
     manifest_path: str | None = None
     applied_hits: int
     skipped_hits: int
+    scenarios: list[str] = Field(default_factory=list)
+    scenario_mode: str = "auto"
+    auto_detected_scenarios: dict[str, list[str]] = Field(default_factory=dict)
     counts_by_type: dict[str, int] = Field(default_factory=dict)
     verification: VerificationResult
 
@@ -91,5 +100,23 @@ class DoctorReport(BaseModel):
     ocr_ready: bool = False
     ocr_backend: str | None = None
     redaction_selftest_passed: bool = False
+    scenarios: list[str] = Field(default_factory=list)
     checks: dict[str, Any] = Field(default_factory=dict)
     errors: list[str] = Field(default_factory=list)
+
+
+class ScenarioInfo(BaseModel):
+    """Metadata summary for a discovered scenario plugin."""
+
+    name: str
+    display_name: str
+    description: str = ""
+    version: str = "1.0"
+    default_enabled: bool = False
+    source_type: str = "builtin"
+    source_path: str | None = None
+    entities: list[str] = Field(default_factory=list)
+    auto_detect_keywords: list[str] = Field(default_factory=list)
+    regex_rule_count: int = 0
+    form_context_rule_count: int = 0
+    context_exclusion_count: int = 0

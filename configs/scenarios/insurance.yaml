@@ -1,0 +1,117 @@
+name: insurance
+display_name: 商业保险与保单
+description: 商业保单、电子保单、理赔单据脱敏规则（识别保单号/合同号/投保人/被保险人/受益人，排除核保/业务员/理赔员）。
+version: "1.0"
+default_enabled: false
+
+auto_detect_min_hits: 2
+auto_detect_keywords:
+  - 保单号
+  - 保险单号
+  - 电子保单
+  - 被保险人
+  - 被保人
+  - 投保人
+  - 受益人
+  - 核保
+  - 理赔
+  - 保险合同
+  - 保费
+
+entities:
+  CN_POLICY_NO:
+    description: 保单号/保险单号/合同号
+    mask_style: keep_3_3
+    propagate: true
+
+positive_subject_labels:
+  - 被保险人
+  - 被保人
+  - 投保人
+  - 受益人
+  - 参保人
+
+known_form_labels:
+  - 被保险人
+  - 被保人
+  - 投保人
+  - 受益人
+  - 参保人
+  - 保单号
+  - 保单编号
+  - 合同号
+
+context_exclusions:
+  entity_types:
+    - PERSON
+    - LOC
+  keywords:
+    - 核保
+    - 核保人
+    - 业务员
+    - 理赔员
+    - 保险顾问
+    - 客服专员
+
+ignore_terms:
+  - 电子保单
+  - 保险单
+  - 投保单
+  - 保单生效
+  - 保险期间
+  - 基本保额
+  - 犹豫期
+  - 等待期
+
+spacy_guardrails:
+  loc_org_suffixes:
+    - 保险
+    - 人寿
+    - 财险
+    - 寿险
+
+regex_rules:
+  - entity_type: CN_POLICY_NO
+    description: Insurance policy / contract number following explicit label
+    pattern: "(?:保单号|保险单号|保单编号|合同号|电子保单号)[ \\t]*(?:[:：][ \\t]*(?:\\n[ \\t]*)?|[ \\t]+)([A-Za-z0-9\\-]{8,28})"
+    capture_group: 1
+    score: 0.92
+
+form_context_rules:
+  - entity_type: PERSON
+    description: Insurance subject name following colon-delimited form label
+    pattern: "(?:被保险人姓名|被保人姓名|投保人姓名|受益人姓名|参保人姓名|被保险人|被保人|投保人|受益人|参保人)[ \\t]*[:：][ \\t]*(?:\\n[ \\t]*)?([\\u4e00-\\u9fff·]{2,6})"
+    capture_group: 1
+    score: 0.90
+    stop_suffixes:
+      - 性别
+      - 年龄
+      - 电话
+      - 手机
+      - 身份证
+      - 出生
+      - 民族
+      - 婚姻
+      - 单位
+      - 部门
+      - 日期
+      - 编号
+
+  - entity_type: PERSON
+    description: Insurance subject name following whitespace-separated form label
+    pattern: "(?:被保险人姓名|被保人姓名|投保人姓名|受益人姓名|参保人姓名|被保险人|被保人)[ \\t]+([\\u4e00-\\u9fff·]{2,4})"
+    capture_group: 1
+    score: 0.88
+    stop_suffixes:
+      - 性别
+      - 年龄
+      - 电话
+      - 手机
+      - 身份证
+      - 出生
+      - 民族
+      - 婚姻
+      - 单位
+      - 部门
+      - 日期
+      - 编号

@@ -1,0 +1,160 @@
+name: contract
+display_name: 合同与法律文书
+description: 商务合同、租房/借款协议、诉讼仲裁文书脱敏规则（识别合同编号/案号/当事人与法定代表人/送达地址，排除律师/公证员/法官与法院机构）。
+version: "1.0"
+default_enabled: false
+
+auto_detect_min_hits: 2
+auto_detect_keywords:
+  - 合同编号
+  - 协议编号
+  - 甲方
+  - 乙方
+  - 法定代表人
+  - 委托代理人
+  - 签字盖章
+  - 公证处
+  - 人民法院
+  - 案号
+  - 借款人
+  - 承租人
+  - 出租人
+
+entities:
+  CN_CONTRACT_NO:
+    description: 合同编号/协议编号/公证书编号
+    mask_style: keep_3_3
+    propagate: true
+  CN_CASE_NO:
+    description: 法院或仲裁案号
+    mask_style: keep_4_4
+    propagate: true
+
+positive_subject_labels:
+  - 法定代表人
+  - 委托代理人
+  - 借款人
+  - 出借人
+  - 承租人
+  - 出租人
+  - 买受人
+  - 出卖人
+  - 保证人
+  - 担保人
+  - 签署人
+  - 原告
+  - 被告
+  - 当事人
+
+known_form_labels:
+  - 合同编号
+  - 协议编号
+  - 案号
+  - 法定代表人
+  - 委托代理人
+  - 借款人
+  - 出借人
+  - 承租人
+  - 出租人
+  - 买受人
+  - 出卖人
+  - 保证人
+  - 担保人
+  - 签署人
+  - 原告
+  - 被告
+  - 当事人
+  - 送达地址
+  - 住所地
+  - 租赁地址
+  - 房产地址
+  - 物业地址
+
+context_exclusions:
+  entity_types:
+    - PERSON
+    - LOC
+  keywords:
+    - 律师
+    - 经办律师
+    - 代理律师
+    - 公证员
+    - 审判长
+    - 审判员
+    - 书记员
+    - 法官
+    - 仲裁员
+    - 见证人
+    - 法务
+  trailing_keywords:
+    - 律师
+    - 法官
+    - 仲裁员
+    - 公证员
+  staff_role_patterns:
+    - "((?:[\\u4e00-\\u9fff]{0,3}(?:律师|法官|仲裁员|公证员|书记员|审判员)))(?:签名|签字|姓名)?[ \\t:：;；]*$"
+
+ignore_terms:
+  - 甲方
+  - 乙方
+  - 丙方
+  - 违约责任
+  - 争议解决
+  - 不可抗力
+  - 合同期限
+  - 签署日期
+  - 签字盖章
+
+spacy_guardrails:
+  loc_org_suffixes:
+    - 律师事务所
+    - 律所
+    - 人民法院
+    - 法院
+    - 仲裁委员会
+    - 公证处
+    - 事务所
+
+regex_rules:
+  - entity_type: CN_CONTRACT_NO
+    description: Contract, agreement, or notarization number following label
+    pattern: "(?:合同编号|合同号|协议编号|协议号|公证书编号|借款编号)[ \\t]*(?:[:：][ \\t]*(?:\\n[ \\t]*)?|[ \\t]+)([A-Za-z0-9\\-_/]{6,32})"
+    capture_group: 1
+    score: 0.92
+
+  - entity_type: CN_CASE_NO
+    description: Chinese court or arbitration case number (e.g. （2025）京0105民初12345号)
+    pattern: "([（(](?:19|20)\\d{2}[）)][\\u4e00-\\u9fffA-Za-z0-9]{1,8}\\d{1,8}号)"
+    capture_group: 1
+    score: 0.93
+
+form_context_rules:
+  - entity_type: PERSON
+    description: Natural person party or representative in contract/legal document
+    pattern: "(?:法定代表人|委托代理人|借款人|出借人|承租人|出租人|买受人|出卖人|保证人|担保人|签署人|原告|被告|当事人)(?:姓名|签名|签字)?[ \\t]*[:：][ \\t]*(?:\\n[ \\t]*)?([\\u4e00-\\u9fff·]{2,6})"
+    capture_group: 1
+    score: 0.89
+    stop_suffixes:
+      - 身份证
+      - 证件号
+      - 电话
+      - 手机
+      - 联系
+      - 地址
+      - 住所
+      - 职务
+      - 日期
+
+  - entity_type: LOC
+    description: Service, domicile, or leased property address in contract
+    pattern: "(?:送达地址|住所地|租赁地址|房产地址|物业地址)[ \\t]*[:：][ \\t]*(?:\\n[ \\t]*)?([^\\n\\r]{4,60})"
+    capture_group: 1
+    score: 0.86
+    stop_suffixes:
+      - 邮编
+      - 联系电话
+      - 电话
+      - 手机
+      - 收件人
+      - 联系人
+      - 身份证

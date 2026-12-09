@@ -14,8 +14,14 @@ from typing import Iterable, Literal
 import pymupdf as fitz
 from PIL import Image
 
-from zeroleak.analyzer import RawHit, ZhAnalyzer, is_label_fragment, mask_text
-from zeroleak.config import ZeroLeakConfig, load_config
+from zeroleak.analyzer import RawHit, ZhAnalyzer, is_label_fragment
+from zeroleak.config import (
+    ZeroLeakConfig,
+    compose_config,
+    find_default_scenarios_dir,
+    load_base_config,
+    load_config,
+)
 from zeroleak.models import (
     ApplyResult,
     EntityHit,
@@ -25,6 +31,7 @@ from zeroleak.models import (
 )
 from zeroleak.ocr_engine import OcrEngine, OcrLine, compute_substring_bbox
 from zeroleak.pdf_engine import (
+    EmbeddedImageRegion,
     create_image_preview,
     create_pdf_preview,
     extract_embedded_images,
@@ -40,17 +47,10 @@ from zeroleak.pdf_engine import (
     render_pdf_page_image,
     span_to_rects,
 )
+from zeroleak.scenarios import ScenarioPlugin, ScenarioRegistry
 
 PDF_SUFFIXES = {".pdf"}
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff"}
-_PROPAGATE_ID_TYPES = {
-    "CN_ID_CARD",
-    "CN_PHONE",
-    "CN_BANK_CARD",
-    "CN_POLICY_NO",
-    "CN_MEDICAL_CARD",
-    "EMAIL",
-}
 _DATE_LIKE_RE = re.compile(r"\d{4}[-/.年]\d{1,2}[-/.月]\d{1,2}日?")
 
 
@@ -227,12 +227,42 @@ class ZeroLeakPipeline:
     def __init__(
         self,
         config: ZeroLeakConfig | None = None,
-        config_path: str | None = None,
+        config_path: str | Path | None = None,
         spacy_model: str | None = None,
         analyzer: ZhAnalyzer | None = None,
         ocr_engine: OcrEngine | None = None,
+        scenarios: str | Iterable[str] | None = None,
+        scenarios_dirs: Iterable[str | Path] | None = None,
     ) -> None:
-        self.config = config or load_config(config_path=config_path, spacy_model=spacy_model)
+        self._auto_scenarios = False
+        self._scenario_mode = "explicit"
+        self._auto_detected_scenarios: dict[str, list[str]] = {}
+        self._base_config: ZeroLeakConfig | None = None
+        self._registry: ScenarioRegistry | None = None
+        self._pinned_plugins: list[ScenarioPlugin] = []
+
+        if config is not None:
+            self.config = config
+        elif analyzer is not None:
+            self.config = analyzer.config
+        else:
+            base = load_base_config(config_path=config_path, spacy_model=spacy_model)
+            builtin_dir = find_default_scenarios_dir(base.config_path)
+            registry = ScenarioRegistry.discover(
+                builtin_dir=builtin_dir,
+                extra_dirs=scenarios_dirs,
+            )
+            pinned, is_auto, mode = registry.resolve_with_mode(scenarios)
+            self._scenario_mode = mode
+            if is_auto:
+                self._auto_scenarios = True
+                self._base_config = base
+                self._registry = registry
+                self._pinned_plugins = pinned
+                self.config = compose_config(base, pinned)
+            else:
+                self.config = compose_config(base, pinned)
+
         self._analyzer = analyzer
         self._ocr_engine = ocr_engine
 
@@ -240,6 +270,24 @@ class ZeroLeakPipeline:
     def analyzer(self) -> ZhAnalyzer:
         if self._analyzer is None:
             self._analyzer = ZhAnalyzer(config=self.config)
+        return self._analyzer
+
+    def _resolve_auto_analyzer_for_text(self, sample_text: str) -> ZhAnalyzer:
+        if not self._auto_scenarios or self._base_config is None or self._registry is None:
+            return self.analyzer
+        detected_details = self._registry.detect_scenarios_with_details(sample_text)
+        self._auto_detected_scenarios = {
+            plugin.name: keywords for plugin, keywords in detected_details
+        }
+        chosen: list[ScenarioPlugin] = []
+        seen: set[str] = set()
+        for plugin in [*self._pinned_plugins, *(p for p, _ in detected_details)]:
+            if plugin.name not in seen:
+                seen.add(plugin.name)
+                chosen.append(plugin)
+        active_config = compose_config(self._base_config, chosen)
+        self.config = active_config
+        self._analyzer = ZhAnalyzer(config=active_config)
         return self._analyzer
 
     @property
@@ -267,6 +315,7 @@ class ZeroLeakPipeline:
         preview_ext = ".pdf" if input_type == "pdf" else ".png"
         preview_path = out_dir / f"{stem}.preview{preview_ext}"
         manifest_path = out_dir / f"{stem}.manifest.json"
+        self._auto_detected_scenarios = {}
 
         scan_items: list[_ScanHitItem] = []
         native_segments: list[_NativeSegmentData] = []
@@ -276,22 +325,64 @@ class ZeroLeakPipeline:
         if input_type == "pdf":
             with fitz.open(src) as doc:
                 page_count = len(doc)
+                page_is_native: dict[int, bool] = {}
+                embedded_cache: dict[int, list[EmbeddedImageRegion]] = {}
+                ocr_cache: dict[tuple[int, int], list[OcrLine]] = {}
+                full_page_img_cache: dict[int, Image.Image] = {}
+
+                if self._auto_scenarios:
+                    text_samples: list[str] = []
+                    for pno in range(page_count):
+                        page = doc[pno]
+                        page_num = pno + 1
+                        native = is_native_page(page, min_chars=self.config.native_text_min_chars)
+                        page_is_native[page_num] = native
+                        if native:
+                            text_samples.append(page.get_text("text"))
+                            regions = extract_embedded_images(
+                                doc, page, dpi=self.config.ocr_dpi
+                            )
+                            embedded_cache[page_num] = regions
+                            for r_idx, region in enumerate(regions, start=1):
+                                lines = self.ocr_engine.recognize_image(region.image)
+                                ocr_cache[(page_num, r_idx)] = lines
+                                text_samples.extend(line.text for line in lines)
+                        else:
+                            img = render_pdf_page_image(page, dpi=self.config.ocr_dpi)
+                            full_page_img_cache[page_num] = img
+                            lines = self.ocr_engine.recognize_image(img)
+                            ocr_cache[(page_num, 0)] = lines
+                            text_samples.extend(line.text for line in lines)
+
+                    active_analyzer = self._resolve_auto_analyzer_for_text("\n".join(text_samples))
+                else:
+                    active_analyzer = self.analyzer
+
                 for pno in range(page_count):
                     page = doc[pno]
                     page_num = pno + 1
-                    if is_native_page(page, min_chars=self.config.native_text_min_chars):
+                    native = page_is_native.get(
+                        page_num,
+                        is_native_page(page, min_chars=active_analyzer.config.native_text_min_chars),
+                    )
+                    if native:
                         native_seg, native_hits = self._scan_native_pdf_page_items(
                             page=page,
                             page_num=page_num,
                             segment_id=next_seg_id,
                             entities=entities,
+                            analyzer=active_analyzer,
                         )
                         next_seg_id += 1
                         native_segments.append(native_seg)
                         scan_items.extend(native_hits)
 
-                        # Mixed-page support: also OCR substantial embedded raster images
-                        for region in extract_embedded_images(doc, page, dpi=self.config.ocr_dpi):
+                        regions = embedded_cache.get(page_num)
+                        if regions is None:
+                            regions = extract_embedded_images(
+                                doc, page, dpi=active_analyzer.config.ocr_dpi
+                            )
+                        for r_idx, region in enumerate(regions, start=1):
                             ocr_seg, ocr_hits = self._scan_ocr_segment_items(
                                 image=region.image,
                                 page_num=page_num,
@@ -299,7 +390,9 @@ class ZeroLeakPipeline:
                                 entities=entities,
                                 page_rect=None,
                                 target_rect=region.rect,
-                                dpi=self.config.ocr_dpi,
+                                dpi=active_analyzer.config.ocr_dpi,
+                                analyzer=active_analyzer,
+                                precomputed_ocr_lines=ocr_cache.get((page_num, r_idx)),
                             )
                             next_seg_id += 1
                             if ocr_seg is not None:
@@ -312,7 +405,9 @@ class ZeroLeakPipeline:
                                     continue
                                 scan_items.append(oh)
                     else:
-                        img = render_pdf_page_image(page, dpi=self.config.ocr_dpi)
+                        img = full_page_img_cache.get(page_num)
+                        if img is None:
+                            img = render_pdf_page_image(page, dpi=active_analyzer.config.ocr_dpi)
                         ocr_seg, ocr_hits = self._scan_ocr_segment_items(
                             image=img,
                             page_num=page_num,
@@ -320,7 +415,9 @@ class ZeroLeakPipeline:
                             entities=entities,
                             page_rect=page.rect,
                             target_rect=None,
-                            dpi=self.config.ocr_dpi,
+                            dpi=active_analyzer.config.ocr_dpi,
+                            analyzer=active_analyzer,
+                            precomputed_ocr_lines=ocr_cache.get((page_num, 0)),
                         )
                         next_seg_id += 1
                         if ocr_seg is not None:
@@ -332,13 +429,22 @@ class ZeroLeakPipeline:
                     native_segments=native_segments,
                     ocr_segments=ocr_segments,
                     entities=entities,
+                    analyzer=active_analyzer,
                 )
-                hits = self._finalize_hits(scan_items)
+                hits = self._finalize_hits(scan_items, analyzer=active_analyzer)
 
             create_pdf_preview(src, hits, preview_path)
         else:
             page_count = 1
             rgb = load_normalized_image(src, mode="RGB")
+            precomputed = self.ocr_engine.recognize_image(rgb) if self._auto_scenarios else None
+            if self._auto_scenarios and precomputed is not None:
+                active_analyzer = self._resolve_auto_analyzer_for_text(
+                    "\n".join(line.text for line in precomputed)
+                )
+            else:
+                active_analyzer = self.analyzer
+
             ocr_seg, ocr_hits = self._scan_ocr_segment_items(
                 image=rgb,
                 page_num=1,
@@ -347,6 +453,8 @@ class ZeroLeakPipeline:
                 page_rect=None,
                 target_rect=None,
                 dpi=None,
+                analyzer=active_analyzer,
+                precomputed_ocr_lines=precomputed,
             )
             if ocr_seg is not None:
                 ocr_segments.append(ocr_seg)
@@ -357,17 +465,23 @@ class ZeroLeakPipeline:
                 native_segments=native_segments,
                 ocr_segments=ocr_segments,
                 entities=entities,
+                analyzer=active_analyzer,
             )
-            hits = self._finalize_hits(scan_items)
+            hits = self._finalize_hits(scan_items, analyzer=active_analyzer)
             create_image_preview(src, hits, preview_path)
 
+        active_scenarios = list(active_analyzer.config.active_scenarios)
+        auto_detected = dict(self._auto_detected_scenarios)
         manifest = RedactManifest(
             input_path=str(src),
             input_sha256=_sha256_file(src),
             input_type=input_type,  # type: ignore[arg-type]
             preview_path=str(preview_path),
             page_count=page_count,
-            ocr_dpi=self.config.ocr_dpi,
+            ocr_dpi=active_analyzer.config.ocr_dpi,
+            scenarios=active_scenarios,
+            scenario_mode=self._scenario_mode,
+            auto_detected_scenarios=auto_detected,
             hits=hits,
         )
         manifest_path.write_text(
@@ -388,6 +502,9 @@ class ZeroLeakPipeline:
             total_hits=len(hits),
             enabled_hits=enabled_count,
             skipped_hits=skipped_count,
+            scenarios=active_scenarios,
+            scenario_mode=self._scenario_mode,
+            auto_detected_scenarios=auto_detected,
             counts_by_type=counts,
             hits=hits,
         )
@@ -398,13 +515,19 @@ class ZeroLeakPipeline:
         page_num: int,
         segment_id: int,
         entities: list[str] | None,
+        analyzer: ZhAnalyzer | None = None,
     ) -> tuple[_NativeSegmentData, list[_ScanHitItem]]:
+        active_analyzer = analyzer or self.analyzer
+        cfg = active_analyzer.config
         text, char_bboxes = extract_native_page_text_and_bboxes(
             page,
-            extra_label_keywords=self.config.context_exclusion_keywords,
+            extra_label_keywords=cfg.context_exclusion_keywords,
+            known_labels=cfg.known_form_labels,
+            staff_role_patterns=cfg.staff_role_patterns,
+            positive_subject_labels=cfg.positive_subject_labels,
         )
         page_lines = extract_native_page_lines(page)
-        raw_hits = self.analyzer.analyze_text(text, entities=entities)
+        raw_hits = active_analyzer.analyze_text(text, entities=entities)
         items: list[_ScanHitItem] = []
 
         for rh in raw_hits:
@@ -413,11 +536,11 @@ class ZeroLeakPipeline:
                 continue
             if (
                 rh.enabled
-                and rh.source != "GroupPatternRecognizer"
-                and rh.entity_type in self.config.context_exclusion_entity_types
+                and rh.source == "SpacyRecognizer"
+                and rh.entity_type in cfg.context_exclusion_entity_types
             ):
                 spatial_reason = _find_spatial_left_exclusion(
-                    self.analyzer,
+                    active_analyzer,
                     rects[0],
                     page_lines,
                 )
@@ -455,8 +578,16 @@ class ZeroLeakPipeline:
         page_rect: fitz.Rect | None,
         target_rect: fitz.Rect | None,
         dpi: int | None,
+        analyzer: ZhAnalyzer | None = None,
+        precomputed_ocr_lines: list[OcrLine] | None = None,
     ) -> tuple[_OcrSegmentData | None, list[_ScanHitItem]]:
-        raw_ocr_lines = self.ocr_engine.recognize_image(image)
+        active_analyzer = analyzer or self.analyzer
+        cfg = active_analyzer.config
+        raw_ocr_lines = (
+            precomputed_ocr_lines
+            if precomputed_ocr_lines is not None
+            else self.ocr_engine.recognize_image(image)
+        )
         ordered_pairs = _order_ocr_lines_visually(raw_ocr_lines)
         if not ordered_pairs:
             return None, []
@@ -481,8 +612,8 @@ class ZeroLeakPipeline:
                 if (
                     same_row
                     and gap_ok
-                    and is_label_fragment(prev_line.text, self.config.context_exclusion_keywords)
-                    and not is_label_fragment(line.text, self.config.context_exclusion_keywords)
+                    and active_analyzer.is_label_fragment(prev_line.text)
+                    and not active_analyzer.is_label_fragment(line.text)
                 ):
                     joined_parts.append(" ")
                 else:
@@ -495,7 +626,7 @@ class ZeroLeakPipeline:
             cursor += len(txt)
 
         full_text = "".join(joined_parts)
-        raw_hits = self.analyzer.analyze_text(full_text, entities=entities)
+        raw_hits = active_analyzer.analyze_text(full_text, entities=entities)
 
         coord_space: Literal["pdf_pt", "image_px"] = (
             "pdf_pt" if (target_rect is not None or page_rect is not None) else "image_px"
@@ -525,11 +656,11 @@ class ZeroLeakPipeline:
 
             if (
                 rh.enabled
-                and rh.source != "GroupPatternRecognizer"
-                and rh.entity_type in self.config.context_exclusion_entity_types
+                and rh.source == "SpacyRecognizer"
+                and rh.entity_type in cfg.context_exclusion_entity_types
             ):
                 spatial_reason = _find_spatial_left_exclusion(
-                    self.analyzer,
+                    active_analyzer,
                     rects[0],
                     ocr_line_items,
                 )
@@ -615,24 +746,29 @@ class ZeroLeakPipeline:
         native_segments: list[_NativeSegmentData],
         ocr_segments: list[_OcrSegmentData],
         entities: list[str] | None,
+        analyzer: ZhAnalyzer | None = None,
     ) -> None:
         """Pass 2: unify staff exclusions and propagate confirmed subject PII across all pages."""
+        active_analyzer = analyzer or self.analyzer
+        cfg = active_analyzer.config
+        propagate_types = cfg.propagatable_entity_types
+
         confirmed_names: set[str] = {
             item.raw.text
             for item in scan_items
             if item.raw.enabled
             and item.raw.entity_type == "PERSON"
-            and item.raw.source == "GroupPatternRecognizer"
+            and item.raw.source != "SpacyRecognizer"
             and len(item.raw.text.strip()) >= 2
             and (len(item.raw.text.strip()) <= 4 or "·" in item.raw.text)
-            and not is_label_fragment(item.raw.text, self.config.context_exclusion_keywords)
-            and not any(kw in item.raw.text for kw in self.config.context_exclusion_keywords)
+            and not active_analyzer.is_label_fragment(item.raw.text)
+            and not any(kw in item.raw.text for kw in cfg.context_exclusion_keywords)
         }
         confirmed_ids: dict[str, str] = {}
         for item in scan_items:
             if (
                 item.raw.enabled
-                and item.raw.entity_type in _PROPAGATE_ID_TYPES
+                and item.raw.entity_type in propagate_types
                 and _is_propagatable_id(item.raw.text, item.raw.entity_type)
             ):
                 confirmed_ids.setdefault(item.raw.text, item.raw.entity_type)
@@ -651,7 +787,7 @@ class ZeroLeakPipeline:
                 if (
                     item.raw.enabled
                     and item.raw.source == "SpacyRecognizer"
-                    and item.raw.entity_type in self.config.context_exclusion_entity_types
+                    and item.raw.entity_type in cfg.context_exclusion_entity_types
                     and item.raw.text in confirmed_staff
                 ):
                     item.raw.enabled = False
@@ -691,6 +827,7 @@ class ZeroLeakPipeline:
                 scan_items=scan_items,
                 rect_fn=lambda s, e, t, seg=seg: span_to_rects(s, e, seg.char_bboxes, seg.page, t),
                 left_items=seg.page_lines,
+                analyzer=active_analyzer,
             )
 
         for seg in ocr_segments:
@@ -714,6 +851,7 @@ class ZeroLeakPipeline:
                     dpi=seg.dpi,
                 ),
                 left_items=seg.ocr_line_items,
+                analyzer=active_analyzer,
             )
 
     def _propagate_into_segment(
@@ -728,7 +866,10 @@ class ZeroLeakPipeline:
         scan_items: list[_ScanHitItem],
         rect_fn,
         left_items: list[tuple[str, list[float]]],
+        analyzer: ZhAnalyzer | None = None,
     ) -> None:
+        active_analyzer = analyzer or self.analyzer
+        cfg = active_analyzer.config
         for term, etype, pat in compiled_terms:
             for match in pat.finditer(seg_text):
                 s, e = match.span()
@@ -748,7 +889,7 @@ class ZeroLeakPipeline:
                     skip_reason=None,
                     source="DocumentSubjectPropagator",
                 )
-                excl = self.analyzer._check_context_exclusion(seg_text, raw)
+                excl = active_analyzer._check_context_exclusion(seg_text, raw)
                 if excl:
                     continue
 
@@ -756,8 +897,8 @@ class ZeroLeakPipeline:
                 if not rects:
                     continue
 
-                if etype in self.config.context_exclusion_entity_types:
-                    spatial_excl = _find_spatial_left_exclusion(self.analyzer, rects[0], left_items)
+                if etype in cfg.context_exclusion_entity_types:
+                    spatial_excl = _find_spatial_left_exclusion(active_analyzer, rects[0], left_items)
                     if spatial_excl:
                         continue
 
@@ -779,7 +920,12 @@ class ZeroLeakPipeline:
                     )
                 )
 
-    def _finalize_hits(self, scan_items: list[_ScanHitItem]) -> list[EntityHit]:
+    def _finalize_hits(
+        self,
+        scan_items: list[_ScanHitItem],
+        analyzer: ZhAnalyzer | None = None,
+    ) -> list[EntityHit]:
+        active_analyzer = analyzer or self.analyzer
         ordered = sorted(
             scan_items,
             key=lambda it: (
@@ -797,6 +943,7 @@ class ZeroLeakPipeline:
                 rects=it.rects,
                 coord_space=it.coord_space,
                 dpi=it.dpi,
+                analyzer=active_analyzer,
             )
             for idx, it in enumerate(ordered, start=1)
         ]
@@ -810,11 +957,17 @@ class ZeroLeakPipeline:
         rects: list[list[float]],
         coord_space: str,
         dpi: int | None,
+        analyzer: ZhAnalyzer | None = None,
     ) -> EntityHit:
+        masked = (
+            analyzer.mask_text(raw.text, raw.entity_type)
+            if analyzer is not None
+            else raw.text
+        )
         return EntityHit(
             id=hit_id,
             entity_type=raw.entity_type,
-            masked_text=mask_text(raw.text, raw.entity_type),
+            masked_text=masked,
             page=page_num,
             channel=channel,  # type: ignore[arg-type]
             score=raw.score,
@@ -893,6 +1046,9 @@ class ZeroLeakPipeline:
             manifest_path=str(m_path),
             applied_hits=len(enabled_hits),
             skipped_hits=skipped_hits,
+            scenarios=list(manifest.scenarios),
+            scenario_mode=manifest.scenario_mode,
+            auto_detected_scenarios=dict(manifest.auto_detected_scenarios),
             counts_by_type=counts,
             verification=verification,
         )

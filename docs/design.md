@@ -29,18 +29,21 @@ zeroleak/
 ├── pyproject.toml                  # 依赖锁定、CLI 入口 (zeroleak) 定义
 ├── Makefile                        # 常用快捷命令 (setup / setup-lite / test / doctor / install-skill / fixtures)
 ├── docs/
-│   └── design.md                   # 本技术设计文档
+│   ├── design.md                   # 本技术设计文档
+│   └── scenarios.md                # 场景插件开发与扩展指南
 ├── scripts/
 │   ├── install.sh                  # 一键安装脚本（环境、模型预热、CLI 与 Skill 注册）
 │   ├── guard_pretooluse.py         # PreToolUse 工具调用拦截脚本（阻断原文件与预览文件读取）
 │   └── macos_quick_redact.sh       # 本地零 LLM 接触脱敏脚本（支持终端与 macOS 访达右键）
 ├── configs/
-│   └── rules_zh.yaml               # 外置中文正则规则、忽略词与医生/审核人排除词
+│   ├── rules_zh.yaml               # 通用中文基线正则与阈值
+│   └── scenarios/                  # 可插拔领域场景插件（medical / insurance / contract / finance / resume）
 ├── src/
 │   └── zeroleak/
 │       ├── __init__.py
-│       ├── cli.py                  # CLI 入口：scan / apply / redact / doctor
-│       ├── config.py               # 配置加载与默认阈值管理
+│       ├── cli.py                  # CLI 入口：scan / apply / redact / doctor / scenarios
+│       ├── scenarios.py            # 场景插件 SDK、YAML/Python/EntryPoint 加载器与注册表
+│       ├── config.py               # 基线配置加载、场景组合与默认阈值管理
 │       ├── analyzer.py             # Presidio 中文封装 + 校验码识别器 + 误伤过滤器
 │       ├── ocr_engine.py           # PaddleOCR 2.x/3.x 兼容封装 + 东亚字符宽加权坐标切分
 │       ├── pdf_engine.py           # 双通道路由（原生矢量擦除 vs 200DPI 图像涂黑）
@@ -70,14 +73,15 @@ zeroleak/
 
 ## 三、 核心模块设计
 
-### 1. 外置规则与误伤防护 (`configs/rules_zh.yaml` & `src/zeroleak/analyzer.py`)
+### 1. 基线规则与可插拔场景引擎 (`configs/rules_zh.yaml`, `configs/scenarios/`, `src/zeroleak/scenarios.py`, `src/zeroleak/analyzer.py`)
+* **通用基线 + 场景插件分层**：`rules_zh.yaml` 仅保留中文通用 PII（身份证、银行卡、手机号、邮箱、通用姓名/住址）与基础经办/审签排除；领域规则通过 `ScenarioPlugin`（支持单文件 `.yaml`、单文件 `.py` 及 `zeroleak.scenarios` Python entry points）按需组合，默认使用 `auto` 模式单趟采样自动识别文档场景并记录命中关键词，同时支持 `--scenario <names|all|base>` 与 `--scenarios-dir <dir>` 覆盖（详见 [scenarios.md](./scenarios.md)）。
 * **内置三层识别**：
-  1. **强校验规则**：18 位中国大陆身份证（含 GB 11643-1999 校验码与出生日期验证，过滤体检条码/流水号误报）、中国大陆手机号、银行卡号（Luhn 校验）、保单号/医保卡号标签锚定规则、邮箱。
-  2. **表单上下文规则**：捕获 `姓名 / 受检者 / 患者 / 被保险人 / 投保人 / 受益人` 后的中文姓名与 `家庭住址 / 联系地址` 后的地址（仅匹配捕获组，保留标签名，并按 `stop_suffixes` 截断粘连的相邻字段标签），弥补通用 NER 对生僻名漏检。
-  3. **中文 NER 模型**：spaCy `zh_core_web_trf`（默认高精度）或 `zh_core_web_md`（轻量模式），识别非固定格式的姓名与住址。
+  1. **强校验规则**：18 位中国大陆身份证（含 GB 11643-1999 校验码与出生日期验证）、中国大陆手机号、银行卡号（Luhn 校验）、邮箱，以及由场景插件注入的校验器（如 `finance.py` 的 GB 32100-2015 统一社会信用代码模 31 校验）。
+  2. **表单上下文规则**：由基线与激活场景共同提供标签规则与 `stop_suffixes`，精准捕获字段值并保留标签名，弥补通用 NER 对生僻名漏检。
+  3. **中文 NER 模型**：spaCy `zh_core_web_trf`（默认高精度）或 `zh_core_web_md`（轻量模式），结合场景配置的 `spacy_guardrails` 过滤医学/领域误报。
 * **上下文排除机制（防误伤）**：
-  * 默认排除 `ORG`（保留医院、保险公司名称）与常见临床无害词（`ignore_terms`）。
-  * 对命中 `PERSON` 实体在同一行内向前追溯 12 个字符，若紧邻 `医师 / 医生 / 主检 / 审核 / 复核 / 检验者 / 报告人 / 经办人` 等标签（且无更近的正面主语标签），自动标记为 `enabled: false`（在预览清单中保留记录但不默认涂黑）。
+  * 默认排除 `ORG`（可通过场景 `included_entities` 按需开启）与各场景注入的 `ignore_terms`。
+  * 对命中实体在同一行内向前追溯 12 个字符，结合场景的 `context_exclusions` 与 `staff_role_patterns` 自动跳过行业工作人员姓名并置为 `enabled: false`。
 
 ### 2. 双通道真脱敏引擎 (`src/zeroleak/pdf_engine.py` & `src/zeroleak/ocr_engine.py`)
 * **通道判定**：逐页检测 `len(page.get_text("text").strip()) >= 20`。

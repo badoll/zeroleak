@@ -1,0 +1,186 @@
+name: medical
+display_name: 体检与医疗病历
+description: 体检报告、检验单、门诊/住院病历等医疗文档脱敏规则（识别医保卡号/病历号/患者姓名，排除主检医师/审核医生及临床术语）。
+version: "1.0"
+default_enabled: false
+
+auto_detect_min_hits: 2
+auto_detect_keywords:
+  - 体检报告
+  - 检验报告
+  - 病历号
+  - 体检号
+  - 诊疗号
+  - 就诊号
+  - 住院号
+  - 门诊号
+  - 主检医师
+  - 审核医生
+  - 检查医生
+  - 报告医生
+  - 申请医生
+  - 主检结论
+  - 医保卡号
+  - 受检者
+  - 患者
+  - 心电图
+  - 医院
+  - 超声
+  - 门诊
+
+entities:
+  CN_MEDICAL_CARD:
+    description: 医保卡号/社保卡号/病历号/体检号/诊疗号/申请单号
+    mask_style: keep_3_3
+    propagate: true
+
+positive_subject_labels:
+  - 受检者
+  - 受检人
+  - 体检人
+  - 患者姓名
+  - 患者
+
+known_form_labels:
+  - 受检者
+  - 受检人
+  - 体检人
+  - 患者姓名
+  - 患者
+  - 体检号
+  - 体检编号
+  - 病历号
+  - 诊疗号
+  - 诊疗卡号
+  - 医保卡号
+  - 申请单号
+
+context_exclusions:
+  entity_types:
+    - PERSON
+    - LOC
+  keywords:
+    - 医师
+    - 医生
+    - 主检
+    - 总检
+    - 分检
+    - 检验者
+    - 检验员
+    - 报告人
+    - 检查者
+    - 主治
+    - 主任
+    - 采样人
+    - 技师
+    - 护士
+    - 报告医生
+    - 报告医师
+    - 申请医生
+    - 申请医师
+    - 送检医生
+    - 送检医师
+    - 开单医生
+    - 开单医师
+    - 执行医生
+    - 执行医师
+    - 主诊
+  trailing_keywords:
+    - 医师
+    - 医生
+    - 大夫
+    - 护士
+    - 技师
+    - 检验师
+    - 主任
+  staff_role_patterns:
+    - "((?:[\\u4e00-\\u9fff]{0,3}(?:医生|医师|大夫|护师|护士|技师|技士|药师|麻醉师|检验师)))(?:签名|签字|姓名)?[ \\t:：;；]*$"
+
+ignore_terms:
+  - 阴性
+  - 阳性
+  - 正常
+  - 未见异常
+  - 参考范围
+  - 体检报告
+  - 检验报告
+  - 主检结论
+  - 建议复查
+  - 健康体检
+  - 个人健康
+  - 总检
+  - 主检
+  - 初检
+  - 复检
+  - 分检
+
+spacy_guardrails:
+  person_reject_patterns:
+    - "(?:[癌瘤疝]$|囊肿|结节|增生|钙化|反流|狭窄|扩张|积液|息肉|糜烂|溃疡|硬化|梗死|血栓|衰竭|畸形|综合征|结石|肌瘤|贫血|水肿|充血|回声|阴性|阳性|病史)"
+  person_reject_latin_phrases:
+    - "sinus rhythm"
+    - "normal sinus rhythm"
+    - "normal ecg"
+    - "color doppler"
+    - "left ventricle"
+    - "right ventricle"
+    - "heart rate"
+    - "blood pressure"
+  person_reject_context_patterns:
+    - "(?:家族史|既往史|过敏史|现病史|手术史|个人史|婚育史|月经史|外伤史|输血史|诊断意见|检查描述|健康指导|临床提示|异常提示)"
+    - "(?:父亲|母亲|父母|哥哥|弟弟|姐姐|妹妹|祖父|祖母|外祖父|外祖母|家属|直系亲属)[ \\t:：、，,]*$"
+  loc_org_suffixes:
+    - 医院
+    - 诊所
+    - 卫生院
+    - 体检中心
+    - 健康管理中心
+    - 医学检验
+
+regex_rules:
+  - entity_type: CN_MEDICAL_CARD
+    description: Medical insurance / hospital card / exam number following explicit label
+    pattern: "(?:医保卡号|社保卡号|社会保障卡号|医保编号|诊疗卡号|就诊卡号|病历号|体检号|体检编号|诊疗号|就诊号|住院号|门诊号|检查号|申请单号)[ \\t]*(?:[:：][ \\t]*(?:\\n[ \\t]*)?|[ \\t]+)([A-Za-z0-9\\-]{6,24})"
+    capture_group: 1
+    score: 0.90
+
+form_context_rules:
+  - entity_type: PERSON
+    description: Medical subject name following colon-delimited form label
+    pattern: "(?:患者姓名|受检人姓名|受检者姓名|体检人姓名|受检者|受检人|体检人|患者)[ \\t]*[:：][ \\t]*(?:\\n[ \\t]*)?([\\u4e00-\\u9fff·]{2,6})"
+    capture_group: 1
+    score: 0.90
+    stop_suffixes:
+      - 性别
+      - 年龄
+      - 电话
+      - 手机
+      - 身份证
+      - 出生
+      - 民族
+      - 婚姻
+      - 单位
+      - 部门
+      - 科别
+      - 日期
+      - 编号
+
+  - entity_type: PERSON
+    description: Medical subject name following whitespace-separated form label
+    pattern: "(?:患者姓名|受检人姓名|受检者姓名|体检人姓名|受检者|受检人|体检人)[ \\t]+([\\u4e00-\\u9fff·]{2,4})"
+    capture_group: 1
+    score: 0.88
+    stop_suffixes:
+      - 性别
+      - 年龄
+      - 电话
+      - 手机
+      - 身份证
+      - 出生
+      - 民族
+      - 婚姻
+      - 单位
+      - 部门
+      - 科别
+      - 日期
+      - 编号
